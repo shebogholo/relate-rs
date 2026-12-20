@@ -131,15 +131,30 @@ Please report vulnerabilities using the process in [SECURITY.md](https://github.
 
 ## Status
 
-This is version 0.1. CI runs the tests against real servers (PostgreSQL 14 to
-19, Oracle 21c XE and 23ai Free), along with fault injection, decoder fuzzing
-and a randomized cancellation stress test.
+Version 0.2. Every change runs this suite in CI:
 
-The 1.0 release requires an independent security review of both protocol
-implementations, a 24-hour soak test for each release, three months of use in at
-least one production system, and no breaking changes in the previous two minor
-releases. Test it in staging and run your own failure drills before using it
-with critical data.
+- integration tests against real servers: PostgreSQL 14 to 19, Oracle 21c XE
+  and 23ai Free, plus Oracle TLS through a TLS terminator
+- fault injection (connections cut mid-response, stalled servers, one byte
+  at a time) and malicious-server tests for authentication
+- fuzzing of every protocol and value decoder
+- unit tests on Linux, macOS and Windows; `cargo deny` and `cargo audit`
+
+Before 0.2 the project also passed:
+
+- two independent adversarial reviews of the protocol code, whose findings
+  were fixed with regression tests
+- a two-hour PostgreSQL soak: 10 million pooled calls with random timeouts,
+  dropped futures, abandoned transactions, half-read streams, COPY and
+  failing pipelines, with no leaked sessions and flat memory
+- a 30-minute Oracle soak: 71,000 pooled calls with random timeouts,
+  dropped futures, server errors and abandoned transactions, with the same
+  results
+
+What this testing cannot replace, and what 1.0 waits for: a security review
+by people outside the project, a 24-hour soak per release, and three months
+of use in at least one production system. Evaluate relate in staging with
+your own failure drills before trusting it with critical data.
 
 ## Platforms
 
