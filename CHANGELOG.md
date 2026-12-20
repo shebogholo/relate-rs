@@ -6,6 +6,8 @@ This file records notable changes. It follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
 ### Added
 
 - Oracle: bind object types, `VARRAY`s and nested tables as IN, OUT
@@ -16,6 +18,13 @@ This file records notable changes. It follows
   the supertype is expected.
 - Oracle: `Connection::read_xml` and `decode_object` read XMLTYPE values
   stored in a LOB, bounded by `max_value_size`.
+
+### Fixed
+
+- Oracle: empty text inside an object value is encoded as NULL, matching how
+  Oracle stores it.
+- Oracle: looking up object type metadata no longer overwrites the busy and
+  cancel state of the call that triggered it.
 
 ## [0.2.0] - 2026-12-20
 
@@ -126,6 +135,7 @@ This file records notable changes. It follows
 - Minimum Rust version is 1.88, required by the fixes for RUSTSEC-2026-0009
   (`time`) and RUSTSEC-2026-0385 (`ctutils`).
 
-[Unreleased]: https://github.com/shebogholo/relate-rs/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/shebogholo/relate-rs/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/shebogholo/relate-rs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/shebogholo/relate-rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/shebogholo/relate-rs/releases/tag/v0.1.0
