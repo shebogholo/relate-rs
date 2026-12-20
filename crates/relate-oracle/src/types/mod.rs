@@ -33,8 +33,13 @@ pub(crate) use float::{
 pub use lob::{Lob, LobKind};
 pub(crate) use lob::{LobEncoding, decode_text as decode_lob_text, encode_text as encode_lob_text};
 pub(crate) use number::{decode_number, encode_number};
-pub use object::{AttributeKind, ObjectImage, ObjectType, ObjectValue, ScalarKind};
-pub(crate) use object::{TypeCatalog, decode_object, scalar_kind};
+pub use object::{
+    AttributeKind, CollectionKind, ObjectImage, ObjectType, ObjectValue, OutObject, ScalarKind,
+};
+pub(crate) use object::{
+    MissingType, TypeCatalog, TypeLookup, TypeOids, XML_TYPE, decode_object_with, encode_object,
+    object_bind_wire, scalar_kind, toid_for,
+};
 #[cfg(feature = "serde-json")]
 pub(crate) use oson::encode_oson;
 pub use out::{InOut, Out, OutValues};
@@ -223,13 +228,28 @@ pub struct EncodeContext {
     pub(crate) supports_boolean: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BindValue {
     pub(crate) ora_type: u8,
     pub(crate) csfrm: u8,
     pub(crate) buffer_size: u32,
     pub(crate) data: Option<Vec<u8>>,
     pub(crate) is_preencoded: bool,
+    pub(crate) object: Option<Box<ObjectBind>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ObjectBind {
+    pub(crate) type_name: String,
+    pub(crate) value: Option<ObjectValue>,
+    pub(crate) type_oid: Vec<u8>,
+    pub(crate) version: u32,
+}
+
+impl ObjectBind {
+    pub(crate) fn is_resolved(&self) -> bool {
+        !self.type_oid.is_empty()
+    }
 }
 
 impl BindValue {
@@ -240,6 +260,7 @@ impl BindValue {
             buffer_size,
             data,
             is_preencoded: false,
+            object: None,
         }
     }
 
@@ -250,6 +271,29 @@ impl BindValue {
             buffer_size: 0,
             data: Some(wire),
             is_preencoded: true,
+            object: None,
+        }
+    }
+
+    pub(crate) fn needs_resolution(&self) -> bool {
+        self.object
+            .as_deref()
+            .is_some_and(|object| !object.is_resolved())
+    }
+
+    pub(crate) fn object(type_name: String, value: Option<ObjectValue>) -> Self {
+        Self {
+            ora_type: ORA_TYPE_OBJECT,
+            csfrm: 0,
+            buffer_size: 0,
+            data: None,
+            is_preencoded: true,
+            object: Some(Box::new(ObjectBind {
+                type_name,
+                value,
+                type_oid: Vec::new(),
+                version: 0,
+            })),
         }
     }
 

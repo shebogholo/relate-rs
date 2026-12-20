@@ -743,7 +743,6 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac",
  "md-5",
- "memchr",
  "pbkdf2",
  "proptest",
  "relate-common",

@@ -242,6 +242,7 @@ fn write_define_metadata(writer: &mut Writer, caps: &Capabilities, defines: &[Co
             writer,
             caps,
             ColumnMetadata {
+                object_type: None,
                 ora_type: column.fetch_ora_type,
                 csfrm: column.csfrm,
                 buffer_size,
@@ -271,7 +272,8 @@ fn lob_prefetch_length(ora_type: u8) -> u32 {
     }
 }
 
-struct ColumnMetadata {
+struct ColumnMetadata<'a> {
+    object_type: Option<(&'a [u8], u32)>,
     ora_type: u8,
     csfrm: u8,
     buffer_size: u32,
@@ -279,7 +281,7 @@ struct ColumnMetadata {
     prefetch_length: u32,
 }
 
-fn write_column_metadata(writer: &mut Writer, caps: &Capabilities, metadata: ColumnMetadata) {
+fn write_column_metadata(writer: &mut Writer, caps: &Capabilities, metadata: ColumnMetadata<'_>) {
     writer.u8(metadata.ora_type);
     writer.u8(BIND_USE_INDICATORS);
     writer.u8(0);
@@ -287,8 +289,16 @@ fn write_column_metadata(writer: &mut Writer, caps: &Capabilities, metadata: Col
     writer.ub4(metadata.buffer_size);
     writer.ub4(0);
     writer.ub8(metadata.cont_flag);
-    writer.ub4(0);
-    writer.ub2(0);
+    match metadata.object_type {
+        Some((oid, version)) => {
+            writer.bytes_with_two_lengths(Some(oid));
+            writer.ub4(version);
+        }
+        None => {
+            writer.ub4(0);
+            writer.ub2(0);
+        }
+    }
     writer.ub2(if metadata.csfrm != 0 {
         CHARSET_ID_AL32UTF8
     } else {
@@ -307,6 +317,10 @@ fn write_binds(writer: &mut Writer, caps: &Capabilities, request: &ExecuteReques
             writer,
             caps,
             ColumnMetadata {
+                object_type: bind
+                    .object
+                    .as_deref()
+                    .map(|object| (object.type_oid.as_slice(), object.version)),
                 ora_type: bind.ora_type,
                 csfrm: bind.csfrm,
                 buffer_size: match lob_prefetch_length(bind.ora_type) {

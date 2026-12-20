@@ -73,6 +73,8 @@ pub struct Connection {
     pub(crate) is_cancel_conclusive: bool,
     pub(crate) must_close: bool,
     pub(crate) object_types: crate::types::TypeCatalog,
+    pub(crate) object_type_ids: std::collections::HashMap<String, crate::object::TypeIdentity>,
+    pub(crate) object_type_names: std::collections::HashMap<Vec<u8>, String>,
     pub(crate) session_generation: u64,
     pub(crate) next_cursor_token: u64,
     pub(crate) live_cursors: std::collections::HashMap<u32, u64>,

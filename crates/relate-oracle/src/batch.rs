@@ -124,7 +124,10 @@ impl Connection {
         if rows.is_empty() {
             return Ok(BatchOutcome::default());
         }
-        let encoded = self.encode_rows(&parsed, rows)?;
+        let mut encoded = self.encode_rows(&parsed, rows)?;
+        for row in &mut encoded {
+            self.resolve_object_binds(row).await?;
+        }
         self.is_cancel_conclusive = true;
         let metadata = unify_metadata(&encoded)?;
         let span = self.span(BATCH_OPERATION, Some(sql));
@@ -285,9 +288,17 @@ fn unify_column(rows: &[Vec<BindValue>], column: usize) -> Result<BindValue, Err
         return Err(Error::encode(format!("bind {} is missing", column + 1)));
     };
     let mut unified = BindValue::new(template.ora_type, template.csfrm, 0, None);
+    unified.object = template.object.as_ref().map(|object| {
+        Box::new(crate::types::ObjectBind {
+            value: None,
+            ..(**object).clone()
+        })
+    });
+    let type_of = |value: &BindValue| value.object.as_ref().map(|object| object.type_oid.clone());
     for (offset, value) in values.enumerate() {
         if value.data.is_some()
-            && (value.ora_type, value.csfrm) != (template.ora_type, template.csfrm)
+            && ((value.ora_type, value.csfrm) != (template.ora_type, template.csfrm)
+                || type_of(value) != type_of(template))
         {
             return Err(Error::encode(format!(
                 "row {offset} bind {} has a different type than earlier rows; use one Rust type per column",
@@ -297,7 +308,9 @@ fn unify_column(rows: &[Vec<BindValue>], column: usize) -> Result<BindValue, Err
         }
         unified.buffer_size = unified.buffer_size.max(value.buffer_size);
     }
-    unified.buffer_size = unified.buffer_size.max(1);
+    if unified.object.is_none() {
+        unified.buffer_size = unified.buffer_size.max(1);
+    }
     Ok(unified)
 }
 

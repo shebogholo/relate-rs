@@ -47,8 +47,11 @@ pub fn unique_name(prefix: &str) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.subsec_nanos())
         .unwrap_or_default();
-    format!("{prefix}_{}_{nanos}", std::process::id())
+    let sequence = NEXT_NAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{prefix}_{}_{nanos}_{sequence}", std::process::id())
 }
+
+static NEXT_NAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub fn is_at_least(conn: &Connection, major: u8, feature: &str) -> bool {
     let is_supported = conn

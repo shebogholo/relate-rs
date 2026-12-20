@@ -159,7 +159,7 @@ impl OutValues {
                 max_size: bind.buffer_size,
                 is_nullable: true,
                 is_locator: is_locator_type(bind.ora_type),
-                type_name: None,
+                type_name: bind.object.as_ref().map(|object| object.type_name.clone()),
             })
             .collect();
         let values = (0..binds.len())

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3a4d4c08d579b7567ba003186bec8c3c03e73c4669b557ee4cdacbb2771102a9 # shrinks to point = Object { type_name: "F.POINT", attributes: [("X", Null), ("NAME", Null), ("AT", Null), ("DOC", Null), ("NEXT", Null), ("N", Null), ("FLAG", Null), ("BYTES", Raw([])), ("RATIO", Float(0.0)), ("SPAN", Null), ("ZONED", Null), ("BASE", Null)] }
+cc 9ba3e83ea4759edef4e9a405fc0526c6bc7fc8f553e541a984a180c25b45a739 # shrinks to bases = [Object { type_name: "F.DERIVED", attributes: [("X", Null), ("L", Text("")), ("Z", Timestamp(Timestamp { year: 1, month: 1, day: 1, hour: 1, minute: 2, second: 3, nanosecond: 0, time_zone: None }))] }], map = {}, keyed = []

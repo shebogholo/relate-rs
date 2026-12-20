@@ -31,7 +31,6 @@ pbkdf2.workspace = true
 getrandom.workspace = true
 zeroize.workspace = true
 tracing.workspace = true
-memchr.workspace = true
 md-5 = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 time = { workspace = true, optional = true }

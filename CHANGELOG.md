@@ -6,6 +6,17 @@ This file records notable changes. It follows
 
 ## [Unreleased]
 
+### Added
+
+- Oracle: bind object types, `VARRAY`s and nested tables as IN, OUT
+  (`OutObject`) and IN OUT parameters, and in `execute_many`.
+- Oracle: bind and decode PL/SQL records, `%ROWTYPE` and associative arrays
+  indexed by `PLS_INTEGER` or `VARCHAR2`.
+- Oracle: object subtypes decode as their actual type and can be bound where
+  the supertype is expected.
+- Oracle: `Connection::read_xml` and `decode_object` read XMLTYPE values
+  stored in a LOB, bounded by `max_value_size`.
+
 ## [0.2.0] - 2026-12-20
 
 ### Fixed

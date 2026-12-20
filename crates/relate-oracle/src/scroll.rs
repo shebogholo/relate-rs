@@ -41,7 +41,8 @@ impl Connection {
                     .with_reached_server(false),
             );
         }
-        let binds = self.encode_binds_for(&parsed, Params::Positional(params))?;
+        let mut binds = self.encode_binds_for(&parsed, Params::Positional(params))?;
+        self.resolve_object_binds(&mut binds).await?;
         self.is_cancel_conclusive = true;
         self.is_busy = true;
         let opened = self.open_scrollable(sql, &binds).await;

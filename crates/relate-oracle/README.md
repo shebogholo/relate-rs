@@ -97,8 +97,9 @@ connection to TLS, so use `tcps` addresses.
 | `VECTOR` (23ai) | `Vec<f32>`, `Vec<f64>`, `Vec<i8>`, `Vector`, `SparseVector`, decoded and bound |
 | `BFILE` | `Lob` (read-only): `bfile_exists`, `open_bfile`, `close_bfile`, `read_blob`, `bfile_name` |
 | `REF CURSOR`, `CURSOR(...)` columns | `RefCursor`, read with `Connection::fetch_cursor` |
-| `XMLTYPE` | `String` (XML stored as text; XML stored in a LOB is `Unsupported`) |
-| Object types, `VARRAY`, nested tables | `ObjectImage`, decoded with `Connection::decode_object` into `ObjectValue` (read-only) |
+| `XMLTYPE` | `String` for XML sent as text; `Connection::read_xml` also reads XML stored in a LOB |
+| Object types, `VARRAY`, nested tables, subtypes | `ObjectImage` decoded with `Connection::decode_object`; bound as `ObjectValue` or `OutObject` |
+| PL/SQL records, `%ROWTYPE`, associative arrays | `ObjectValue` (`object`, `indexed`, `keyed`) bound in and out of PL/SQL |
 | `DATE`, `TIMESTAMP` | `Timestamp`, `chrono::NaiveDateTime`, `time::PrimitiveDateTime` (features) |
 | `TIMESTAMP WITH TIME ZONE` | `Timestamp` with offset or region, `chrono::DateTime<Utc/FixedOffset>`, `time::OffsetDateTime` |
 
@@ -171,11 +172,36 @@ let first_kilobyte = conn.read_clob(&mut body, 1, 1024).await?;
 ## Objects, scrollable cursors and proxy users
 
 - `row.get::<ObjectImage>(..)` keeps an object or collection column's image;
-  `conn.decode_object(&image)` looks up the type in `ALL_TYPES`,
-  `ALL_TYPE_ATTRS` and `ALL_COLL_TYPES` (cached per connection; call
-  `clear_object_type_cache` after `ALTER TYPE`) and returns nested
-  `ObjectValue`s. Subtypes (inheritance), PL/SQL record and index-by types,
-  and binding objects are not supported.
+  `conn.decode_object(&image)` looks up the type in the data dictionary
+  (cached per connection; call `clear_object_type_cache` after `ALTER TYPE`)
+  and returns nested `ObjectValue`s. A value of a subtype decodes as that
+  subtype, with its own type name and attributes. XMLTYPE values stored in a
+  LOB are read in full, bounded by `max_value_size`.
+- Bind objects and collections with `ObjectValue::object`, `collection`,
+  `indexed` (associative arrays indexed by `PLS_INTEGER`) and `keyed`
+  (indexed by `VARCHAR2`). Type names are `OWNER.TYPE`,
+  `OWNER.PACKAGE.TYPE` for PL/SQL records and collections, or
+  `OWNER.TABLE%ROWTYPE`. Use `OutObject::new(type)` for OUT binds and
+  `InOut::new(&value, 0)` for IN OUT binds, then decode the returned
+  `ObjectImage`. A subtype value can be bound where its supertype is expected,
+  at the top level or as a collection element.
+
+  ```rust,no_run
+  # use relate_oracle::{Connection, ObjectImage, ObjectValue, OutObject};
+  # async fn run(conn: &mut Connection) -> Result<(), relate_oracle::Error> {
+  let point = ObjectValue::object("APP.POINT", vec![("X", ObjectValue::Number(1.into()))]);
+  let out = OutObject::new("APP.POINT");
+  let values = conn.call("begin :2 := app.move(:1); end;", &[&point, &out]).await?;
+  let moved = conn.decode_object(&values.get::<ObjectImage>(1)?).await?;
+  # let _ = moved;
+  # Ok(())
+  # }
+  ```
+
+- Not supported, returned as `ErrorKind::Unsupported` with the connection
+  still `Ready`: an embedded (non-collection) attribute holding a subtype
+  value, binding a non-null `XMLTYPE` attribute, and associative arrays with
+  other key types.
 - `conn.query_scrollable(sql, params)` returns a `ScrollableCursor` with
   `first`, `last`, `next`, `prior`, `absolute` and `relative`. Each move is
   one round trip and returns `None` before the first or past the last row.
@@ -251,9 +277,9 @@ login.
   requires it is refused at connect with a clear error.
 - The database character set must be AL32UTF8 or UTF8, the national
   character set AL16UTF16 or UTF8.
-- Not yet supported: binding object types, object subtypes, PL/SQL
-  collection types, XMLTYPE stored in a LOB, DRCP session tagging, and token
-  authentication (IAM, Entra ID).
+- Not yet supported: DRCP session tagging and token authentication (IAM,
+  Entra ID). Objects have the limits listed under "Objects, scrollable cursors
+  and proxy users".
 - `execute_many` with `RETURNING INTO` returns values per row in
   `BatchOutcome::returned`.
 

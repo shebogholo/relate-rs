@@ -44,7 +44,7 @@ pub use error::kind_for as error_kind_for_code;
 pub use row::{ColumnIndex, Row};
 pub use scroll::ScrollableCursor;
 pub use types::{
-    AttributeKind, Column, Date, Float, FromSql, InOut, Lob, LobKind, NString, ObjectImage,
-    ObjectType, ObjectValue, OracleType, Out, OutValues, RefCursor, ScalarKind, SparseVector,
-    TimeZone, Timestamp, ToSql, Value, Vector,
+    AttributeKind, CollectionKind, Column, Date, Float, FromSql, InOut, Lob, LobKind, NString,
+    ObjectImage, ObjectType, ObjectValue, OracleType, Out, OutObject, OutValues, RefCursor,
+    ScalarKind, SparseVector, TimeZone, Timestamp, ToSql, Value, Vector,
 };

@@ -274,6 +274,8 @@ impl Connection {
             is_cancel_conclusive: false,
             must_close: false,
             object_types: crate::types::TypeCatalog::new(),
+            object_type_ids: std::collections::HashMap::new(),
+            object_type_names: std::collections::HashMap::new(),
             session_generation: 0,
             next_cursor_token: 0,
             live_cursors: std::collections::HashMap::new(),

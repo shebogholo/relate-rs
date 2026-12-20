@@ -76,13 +76,23 @@ impl Connection {
             .cache
             .take(&key)
             .unwrap_or_else(|| CachedStatement::new(Arc::new(statement::parse(sql))));
-        let binds = match self.encode_binds(&entry.parsed.bind_names, entry.parsed.kind, params) {
+        let mut binds = match self.encode_binds(&entry.parsed.bind_names, entry.parsed.kind, params)
+        {
             Ok(binds) => binds,
             Err(error) => {
                 self.store(&key, entry);
                 return Err(error);
             }
         };
+        if binds.iter().any(BindValue::needs_resolution) {
+            let parsed = Arc::clone(&entry.parsed);
+            self.store(&key, entry);
+            self.resolve_object_binds(&mut binds).await?;
+            entry = self
+                .cache
+                .take(&key)
+                .unwrap_or_else(|| CachedStatement::new(parsed));
+        }
         for attempt in 1..=MAX_ATTEMPTS {
             self.in_flight_cursor = Some(entry.cursor_id);
             let step = self.execute_once(sql, &mut entry, &binds).await?;
