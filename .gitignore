@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+Cargo.lock.bak
+.DS_Store
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/docs

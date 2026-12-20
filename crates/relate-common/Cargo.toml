@@ -1,0 +1,33 @@
+[package]
+name = "relate-common"
+description = "Shared errors, types, TLS setup and connection traits for the relate database drivers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = ["tls"]
+tls = ["dep:rustls", "dep:tokio-rustls", "dep:webpki-roots", "dep:rustls-pki-types", "rustls/ring"]
+native-roots = ["tls", "dep:rustls-native-certs"]
+aws-lc-rs = ["tls", "rustls/aws_lc_rs"]
+rust-decimal = ["dep:rust_decimal"]
+
+[dependencies]
+bytes.workspace = true
+zeroize.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time"] }
+rustls = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
+rustls-pki-types = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+rust_decimal = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
