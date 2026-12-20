@@ -4,6 +4,9 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; it is an opt-in feature kept for existing users, and the docs recommend the time feature" },
+]
 
 [licenses]
 version = 2

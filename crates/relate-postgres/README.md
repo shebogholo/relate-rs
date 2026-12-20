@@ -98,3 +98,6 @@ statement does not hold up the next call. If recovery does not finish within
 - Multi-dimensional arrays, ranges, composite types and geometric types
   decode as text only.
 - GSSAPI and SSPI authentication are not supported.
+
+The `chrono` crate is unmaintained (RUSTSEC-2026-0543). The `chrono` feature
+remains for existing code; prefer the `time` feature in new code.

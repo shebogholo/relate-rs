@@ -147,3 +147,6 @@ login.
   `tcps` addresses. Use `tcps` for every remote database.
 
 Protocol knowledge comes from python-oracledb thin mode; see `NOTICE`.
+
+The `chrono` crate is unmaintained (RUSTSEC-2026-0543). The `chrono` feature
+remains for existing code; prefer the `time` feature in new code.

@@ -37,7 +37,7 @@ Error handling and connection recovery are central to the design:
 
 ```toml
 [dependencies]
-relate-sql = { version = "0.1", features = ["postgres", "pool", "chrono"] }
+relate-sql = { version = "0.1", features = ["postgres", "pool", "time"] }
 ```
 
 ```rust,no_run
@@ -138,7 +138,8 @@ Unix only.
 
 ## Minimum Rust version
 
-Rust 1.85 (edition 2024). Raised only in minor releases.
+Rust 1.88 (edition 2024). Raised only in minor releases, or when a security
+fix in a dependency requires it.
 
 ## License
 
