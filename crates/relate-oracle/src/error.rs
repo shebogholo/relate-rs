@@ -27,7 +27,9 @@ const SYNTAX_ERROR_RANGE: std::ops::RangeInclusive<u32> = 900..=999;
 const DATA_ERROR_CODES: [u32; 9] = [1722, 1438, 1830, 1840, 1841, 1843, 1847, 1858, 12899];
 const NUMERIC_VALUE_ERROR: u32 = 6502;
 const DIVIDE_BY_ZERO: u32 = 1476;
-const CONNECTION_LOST_CODES: [u32; 10] = [28, 31, 1012, 1033, 1034, 1089, 1092, 3113, 3114, 3135];
+const CONNECTION_LOST_CODES: [u32; 12] = [
+    28, 31, 1012, 1033, 1034, 1089, 1092, 2396, 3113, 3114, 3135, 25408,
+];
 const ORA_TEXT_PREFIX_LEN: usize = "ORA-00000: ".len();
 
 pub fn kind_for(number: u32) -> ErrorKind {
@@ -118,6 +120,13 @@ mod tests {
             error.to_string(),
             "ORA-00001: unique constraint (APP.PK) violated"
         );
+    }
+
+    #[test]
+    fn should_treatSessionAsLost_when_idleTimeoutOrFailoverCodesArrive() {
+        assert!(is_session_dead(2396));
+        assert!(is_session_dead(25408));
+        assert_eq!(kind_for(2396), ErrorKind::ConnectionLost);
     }
 
     #[test]

@@ -5,7 +5,9 @@ use bytes::Bytes;
 use super::buffer::{Decoded, Reader, Writer, invalid};
 use super::capabilities::Capabilities;
 use super::constants::*;
+use super::cursor::{parse_cursor_value, skip_object_value};
 use super::describe::{ColumnInfo, parse_describe_info, parse_describe_message};
+use super::lob::parse_locator_value;
 use super::messages::{Sequence, close_cursors_piggyback, function_header};
 use super::response::{Handled, Handler, parse_keyword_value_pairs, parse_rowid};
 use crate::types::{BindValue, decode_urowid, encode_rowid};
@@ -14,6 +16,7 @@ const BITS_PER_BYTE: usize = 8;
 const IO_VECTOR_REQUEST_MULTIPLIER: u32 = 256;
 const MAX_BINDS: u32 = 65535;
 const LOB_PREFETCH_FLAG: u64 = 0x0200_0000;
+const MAX_RETURNED_ROWS: u32 = 10_000_000;
 
 pub type RawRow = Vec<Option<Bytes>>;
 
@@ -35,6 +38,25 @@ pub struct ExecuteRequest<'a> {
     pub prefetch_rows: u32,
     pub defines: Option<&'a [ColumnInfo]>,
     pub cursors_to_close: &'a [u32],
+    pub batch: BatchOptions<'a>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BatchOptions<'a> {
+    pub rows: Option<&'a [Vec<BindValue>]>,
+    pub return_bind_start: Option<usize>,
+    pub has_batch_errors: bool,
+    pub has_row_counts: bool,
+}
+
+impl BatchOptions<'_> {
+    fn executions(&self) -> u32 {
+        self.rows.map_or(1, |rows| rows.len() as u32)
+    }
+
+    fn is_value_bind(&self, index: usize) -> bool {
+        self.return_bind_start.is_none_or(|start| index < start)
+    }
 }
 
 impl ExecuteRequest<'_> {
@@ -64,7 +86,21 @@ impl ExecuteRequest<'_> {
         if bind_count > 0 {
             options |= EXEC_OPTION_BIND;
         }
+        if self.batch.has_batch_errors {
+            options |= EXEC_OPTION_BATCH_ERRORS;
+        }
         options
+    }
+
+    fn exec_flags(&self) -> u32 {
+        let mut flags = 0;
+        if self.defines.is_none() {
+            flags |= EXEC_FLAGS_IMPLICIT_RESULTSET;
+        }
+        if self.batch.has_row_counts {
+            flags |= EXEC_FLAGS_DML_ROWCOUNTS;
+        }
+        flags
     }
 
     fn bind_count(&self) -> u32 {
@@ -126,9 +162,15 @@ pub fn execute_request(
     writer.u8(0);
     writer.ub4(0);
     writer.ub4(0);
-    writer.u8(0);
-    writer.ub4(0);
-    writer.u8(0);
+    if request.batch.has_row_counts {
+        writer.u8(1);
+        writer.ub4(request.batch.executions());
+        writer.u8(1);
+    } else {
+        writer.u8(0);
+        writer.ub4(0);
+        writer.u8(0);
+    }
     if caps.has_field_version(CCAP_FIELD_VERSION_12_2) {
         writer.u8(0);
         writer.ub4(0);
@@ -149,7 +191,7 @@ pub fn execute_request(
     let execution_count = match (is_query, request.cursor_id) {
         (true, 0) => 0,
         (true, _) => iterations,
-        (false, _) => 1,
+        (false, _) => request.batch.executions(),
     };
     writer.ub4(execution_count);
     for _ in 0..5 {
@@ -157,17 +199,13 @@ pub fn execute_request(
     }
     writer.ub4(u32::from(is_query));
     writer.ub4(0);
-    writer.ub4(if request.defines.is_none() {
-        EXEC_FLAGS_IMPLICIT_RESULTSET
-    } else {
-        0
-    });
+    writer.ub4(request.exec_flags());
     writer.ub4(0);
     writer.ub4(0);
     writer.ub4(0);
     match request.defines {
         Some(defines) => write_define_metadata(&mut writer, caps, defines),
-        None if bind_count > 0 => write_binds(&mut writer, caps, request.binds, request.kind),
+        None if bind_count > 0 => write_binds(&mut writer, caps, request),
         None => {}
     }
     writer
@@ -175,69 +213,136 @@ pub fn execute_request(
 
 fn write_define_metadata(writer: &mut Writer, caps: &Capabilities, defines: &[ColumnInfo]) {
     for column in defines {
-        let cont_flag = if column.fetch_ora_type != column.ora_type {
-            0
+        let (cont_flag, prefetch_length) = if column.fetch_ora_type != column.ora_type {
+            (0, 0)
         } else {
-            lob_flag(column.ora_type)
+            (
+                lob_flag(column.ora_type),
+                lob_prefetch_length(column.ora_type),
+            )
+        };
+        let buffer_size = if prefetch_length > 0 {
+            prefetch_length
+        } else {
+            column.buffer_size
         };
         write_column_metadata(
             writer,
             caps,
-            column.fetch_ora_type,
-            column.csfrm,
-            column.buffer_size,
-            cont_flag,
+            ColumnMetadata {
+                ora_type: column.fetch_ora_type,
+                csfrm: column.csfrm,
+                buffer_size,
+                cont_flag,
+                prefetch_length,
+            },
         );
     }
 }
 
 fn lob_flag(ora_type: u8) -> u64 {
-    if matches!(ora_type, ORA_TYPE_CLOB | ORA_TYPE_BLOB) {
+    if matches!(
+        ora_type,
+        ORA_TYPE_CLOB | ORA_TYPE_BLOB | ORA_TYPE_JSON | ORA_TYPE_VECTOR
+    ) {
         LOB_PREFETCH_FLAG
     } else {
         0
     }
 }
 
-fn write_column_metadata(
-    writer: &mut Writer,
-    caps: &Capabilities,
+fn lob_prefetch_length(ora_type: u8) -> u32 {
+    match ora_type {
+        ORA_TYPE_JSON => JSON_MAX_LENGTH,
+        ORA_TYPE_VECTOR => VECTOR_MAX_LENGTH,
+        _ => 0,
+    }
+}
+
+struct ColumnMetadata {
     ora_type: u8,
     csfrm: u8,
     buffer_size: u32,
     cont_flag: u64,
-) {
-    writer.u8(ora_type);
+    prefetch_length: u32,
+}
+
+fn write_column_metadata(writer: &mut Writer, caps: &Capabilities, metadata: ColumnMetadata) {
+    writer.u8(metadata.ora_type);
     writer.u8(BIND_USE_INDICATORS);
     writer.u8(0);
     writer.u8(0);
-    writer.ub4(buffer_size);
+    writer.ub4(metadata.buffer_size);
     writer.ub4(0);
-    writer.ub8(cont_flag);
+    writer.ub8(metadata.cont_flag);
     writer.ub4(0);
     writer.ub2(0);
-    writer.ub2(if csfrm != 0 { CHARSET_ID_AL32UTF8 } else { 0 });
-    writer.u8(csfrm);
-    writer.ub4(0);
+    writer.ub2(if metadata.csfrm != 0 {
+        CHARSET_ID_AL32UTF8
+    } else {
+        0
+    });
+    writer.u8(metadata.csfrm);
+    writer.ub4(metadata.prefetch_length);
     if caps.has_field_version(CCAP_FIELD_VERSION_12_2) {
         writer.ub4(0);
     }
 }
 
-fn write_binds(writer: &mut Writer, caps: &Capabilities, binds: &[BindValue], kind: StatementKind) {
-    for bind in binds {
-        write_column_metadata(writer, caps, bind.ora_type, bind.csfrm, bind.buffer_size, 0);
+fn write_binds(writer: &mut Writer, caps: &Capabilities, request: &ExecuteRequest<'_>) {
+    for bind in request.binds {
+        write_column_metadata(
+            writer,
+            caps,
+            ColumnMetadata {
+                ora_type: bind.ora_type,
+                csfrm: bind.csfrm,
+                buffer_size: bind.buffer_size,
+                cont_flag: lob_flag(bind.ora_type),
+                prefetch_length: 0,
+            },
+        );
     }
-    writer.u8(MSG_TYPE_ROW_DATA);
-    if kind == StatementKind::Plsql {
-        binds.iter().for_each(|bind| write_bind_value(writer, bind));
+    let has_values = (0..request.binds.len()).any(|index| request.batch.is_value_bind(index));
+    if !has_values {
         return;
     }
-    let is_long = |bind: &BindValue| bind.is_long(caps.max_string_size);
-    for bind in binds.iter().filter(|bind| !is_long(bind)) {
+    match request.batch.rows {
+        Some(rows) => {
+            for row in rows {
+                write_bind_row(writer, caps, request, row);
+            }
+        }
+        None => write_bind_row(writer, caps, request, request.binds),
+    }
+}
+
+fn write_bind_row(
+    writer: &mut Writer,
+    caps: &Capabilities,
+    request: &ExecuteRequest<'_>,
+    row: &[BindValue],
+) {
+    writer.u8(MSG_TYPE_ROW_DATA);
+    let values = row
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| request.batch.is_value_bind(*index));
+    if request.kind == StatementKind::Plsql {
+        values.for_each(|(_, bind)| write_bind_value(writer, bind));
+        return;
+    }
+    let is_long = |index: usize| {
+        request
+            .binds
+            .get(index)
+            .is_some_and(|metadata| metadata.is_long(caps.max_string_size))
+    };
+    let values: Vec<(usize, &BindValue)> = values.collect();
+    for (_, bind) in values.iter().filter(|(index, _)| !is_long(*index)) {
         write_bind_value(writer, bind);
     }
-    for bind in binds.iter().filter(|bind| is_long(bind)) {
+    for (_, bind) in values.iter().filter(|(index, _)| is_long(*index)) {
         write_bind_value(writer, bind);
     }
 }
@@ -248,6 +353,10 @@ fn write_bind_value(writer: &mut Writer, bind: &BindValue) {
         None if bind.ora_type == ORA_TYPE_BOOLEAN => {
             writer.u8(ESCAPE_CHAR);
             writer.u8(1);
+        }
+        None if bind.ora_type == ORA_TYPE_CURSOR => {
+            writer.u8(CURSOR_NULL_PREFIX);
+            writer.u8(0);
         }
         None => writer.u8(0),
     }
@@ -274,6 +383,10 @@ pub struct ExecuteHandler {
     pub saw_lob_locator: bool,
     pub truncated_column: Option<String>,
     pub needs_flush_out_binds: bool,
+    pub return_bind_start: Option<usize>,
+    pub returned: Vec<Vec<Option<Bytes>>>,
+    pub has_row_counts: bool,
+    pub row_counts: Vec<u64>,
 }
 
 impl ExecuteHandler {
@@ -292,6 +405,39 @@ impl ExecuteHandler {
         }
     }
 
+    pub fn for_returning(binds: Vec<BindValue>, return_bind_start: usize) -> Self {
+        Self {
+            out_binds: binds,
+            return_bind_start: Some(return_bind_start),
+            ..Self::default()
+        }
+    }
+
+    fn parse_returned(&mut self, reader: &mut Reader<'_>, caps: &Capabilities) -> Decoded<()> {
+        let start = self.return_bind_start.unwrap_or(self.out_binds.len());
+        let types: Vec<u8> = self
+            .out_binds
+            .iter()
+            .skip(start)
+            .map(|bind| bind.ora_type)
+            .collect();
+        self.returned = Vec::with_capacity(types.len());
+        for ora_type in types {
+            let count = reader.ub4()?;
+            if count > MAX_RETURNED_ROWS {
+                return invalid(format!(
+                    "server returned {count} rows for one RETURNING bind"
+                ));
+            }
+            let mut values = Vec::with_capacity((count as usize).min(reader.remaining()));
+            for _ in 0..count {
+                values.push(parse_out_value(reader, ora_type, caps)?);
+            }
+            self.returned.push(values);
+        }
+        Ok(())
+    }
+
     fn is_duplicate(&self, index: usize) -> bool {
         self.bit_vector.as_ref().is_some_and(|bits| {
             bits.get(index / BITS_PER_BYTE)
@@ -299,7 +445,7 @@ impl ExecuteHandler {
         })
     }
 
-    fn parse_query_row(&self, reader: &mut Reader<'_>) -> Decoded<ParsedRow> {
+    fn parse_query_row(&self, reader: &mut Reader<'_>, caps: &Capabilities) -> Decoded<ParsedRow> {
         let Some(columns) = &self.columns else {
             return invalid("server sent row data before describing the columns");
         };
@@ -318,7 +464,7 @@ impl ExecuteHandler {
                 parsed.values.push(previous);
                 continue;
             }
-            let fetched = parse_fetch_value(reader, column)?;
+            let fetched = parse_fetch_value(reader, column, caps)?;
             parsed.saw_locator |= fetched.is_locator;
             if fetched.is_truncated && parsed.truncated_column.is_none() {
                 parsed.truncated_column = Some(column.name.clone());
@@ -328,13 +474,17 @@ impl ExecuteHandler {
         Ok(parsed)
     }
 
-    fn parse_out_values(&self, reader: &mut Reader<'_>) -> Decoded<Vec<(usize, Option<Bytes>)>> {
+    fn parse_out_values(
+        &self,
+        reader: &mut Reader<'_>,
+        caps: &Capabilities,
+    ) -> Decoded<Vec<(usize, Option<Bytes>)>> {
         let mut values = Vec::new();
         for (index, bind) in self.out_binds.iter().enumerate() {
             if !self.is_output(index) {
                 continue;
             }
-            let value = parse_out_value(reader, bind.ora_type)?;
+            let value = parse_out_value(reader, bind.ora_type, caps)?;
             values.push((index, value));
         }
         Ok(values)
@@ -382,15 +532,18 @@ impl Handler for ExecuteHandler {
                 self.bit_vector = Some(reader.raw(len)?.to_vec());
             }
             MSG_TYPE_ROW_DATA if self.is_query => {
-                let parsed = self.parse_query_row(reader)?;
+                let parsed = self.parse_query_row(reader, caps)?;
                 self.saw_lob_locator |= parsed.saw_locator;
                 if self.truncated_column.is_none() {
                     self.truncated_column = parsed.truncated_column;
                 }
                 self.apply_row(parsed.values);
             }
+            MSG_TYPE_ROW_DATA if self.return_bind_start.is_some() => {
+                self.parse_returned(reader, caps)?;
+            }
             MSG_TYPE_ROW_DATA => {
-                let values = self.parse_out_values(reader)?;
+                let values = self.parse_out_values(reader, caps)?;
                 self.out_values = vec![None; self.out_binds.len()];
                 for (index, value) in values {
                     if let Some(slot) = self.out_values.get_mut(index) {
@@ -398,7 +551,10 @@ impl Handler for ExecuteHandler {
                     }
                 }
             }
-            MSG_TYPE_PARAMETER => parse_return_parameters(reader)?,
+            MSG_TYPE_PARAMETER => {
+                let counts = parse_return_parameters(reader, self.has_row_counts)?;
+                self.row_counts.extend(counts);
+            }
             MSG_TYPE_IO_VECTOR => {
                 let directions = parse_io_vector(reader)?;
                 self.bind_directions = Some(directions);
@@ -434,7 +590,7 @@ fn parse_row_header(reader: &mut Reader<'_>) -> Decoded<Option<Vec<u8>>> {
     Ok(bits)
 }
 
-fn parse_return_parameters(reader: &mut Reader<'_>) -> Decoded<()> {
+fn parse_return_parameters(reader: &mut Reader<'_>, has_row_counts: bool) -> Decoded<Vec<u64>> {
     let count = reader.ub2()?;
     for _ in 0..count {
         let _ = reader.ub4()?;
@@ -445,7 +601,18 @@ fn parse_return_parameters(reader: &mut Reader<'_>) -> Decoded<()> {
     let _ = parse_keyword_value_pairs(reader, pairs)?;
     let len = reader.ub2()?;
     reader.skip(usize::from(len))?;
-    Ok(())
+    if !has_row_counts {
+        return Ok(Vec::new());
+    }
+    let count = reader.ub4()?;
+    if count > MAX_BINDS * IO_VECTOR_REQUEST_MULTIPLIER {
+        return invalid(format!("server sent {count} DML row counts"));
+    }
+    let mut counts = Vec::with_capacity((count as usize).min(reader.remaining()));
+    for _ in 0..count {
+        counts.push(reader.ub8()?);
+    }
+    Ok(counts)
 }
 
 fn parse_io_vector(reader: &mut Reader<'_>) -> Decoded<Vec<u8>> {
@@ -501,7 +668,11 @@ struct FetchedValue {
     is_truncated: bool,
 }
 
-fn parse_fetch_value(reader: &mut Reader<'_>, column: &ColumnInfo) -> Decoded<FetchedValue> {
+fn parse_fetch_value(
+    reader: &mut Reader<'_>,
+    column: &ColumnInfo,
+    caps: &Capabilities,
+) -> Decoded<FetchedValue> {
     let fetch_type = column.fetch_ora_type;
     let is_variable = matches!(
         fetch_type,
@@ -518,15 +689,11 @@ fn parse_fetch_value(reader: &mut Reader<'_>, column: &ColumnInfo) -> Decoded<Fe
         ORA_TYPE_ROWID => (parse_rowid_value(reader)?, false),
         ORA_TYPE_UROWID => (parse_urowid_value(reader)?, false),
         ORA_TYPE_CLOB | ORA_TYPE_BLOB | ORA_TYPE_BFILE => {
-            (skip_lob_locator(reader, fetch_type)?, true)
+            (parse_locator_value(reader, fetch_type)?, true)
         }
         ORA_TYPE_JSON | ORA_TYPE_VECTOR => (parse_prefetched_lob(reader)?, false),
-        ORA_TYPE_CURSOR | ORA_TYPE_OBJECT => {
-            return invalid(format!(
-                "column {} has a REF CURSOR or object type, which relate cannot fetch yet",
-                column.name
-            ));
-        }
+        ORA_TYPE_CURSOR => (parse_cursor_value(reader, caps)?, false),
+        ORA_TYPE_OBJECT => (skip_object_value(reader)?, false),
         _ => (reader.bytes()?.map(Bytes::from), false),
     };
     let mut is_truncated = false;
@@ -541,14 +708,18 @@ fn parse_fetch_value(reader: &mut Reader<'_>, column: &ColumnInfo) -> Decoded<Fe
     })
 }
 
-fn parse_out_value(reader: &mut Reader<'_>, ora_type: u8) -> Decoded<Option<Bytes>> {
+fn parse_out_value(
+    reader: &mut Reader<'_>,
+    ora_type: u8,
+    caps: &Capabilities,
+) -> Decoded<Option<Bytes>> {
     let value = match ora_type {
         ORA_TYPE_ROWID | ORA_TYPE_UROWID => {
             reader.str()?.map(|text| Bytes::from(text.into_bytes()))
         }
-        ORA_TYPE_CLOB | ORA_TYPE_BLOB | ORA_TYPE_BFILE | ORA_TYPE_CURSOR | ORA_TYPE_OBJECT => {
-            return invalid("LOB, REF CURSOR and object OUT binds are not supported yet");
-        }
+        ORA_TYPE_CURSOR => parse_cursor_value(reader, caps)?,
+        ORA_TYPE_OBJECT => skip_object_value(reader)?,
+        ORA_TYPE_CLOB | ORA_TYPE_BLOB | ORA_TYPE_BFILE => parse_locator_value(reader, ora_type)?,
         _ => reader.bytes()?.map(Bytes::from),
     };
     let actual_len = reader.sb4()?;
@@ -580,18 +751,6 @@ fn parse_urowid_value(reader: &mut Reader<'_>) -> Decoded<Option<Bytes>> {
         None => Ok(None),
         Some(raw) => Ok(Some(Bytes::from(decode_urowid(&raw)?.into_bytes()))),
     }
-}
-
-fn skip_lob_locator(reader: &mut Reader<'_>, ora_type: u8) -> Decoded<Option<Bytes>> {
-    if reader.ub4()? == 0 {
-        return Ok(None);
-    }
-    if ora_type != ORA_TYPE_BFILE {
-        let _size = reader.ub8()?;
-        let _chunk_size = reader.ub4()?;
-    }
-    let _locator = reader.bytes()?;
-    Ok(None)
 }
 
 fn parse_prefetched_lob(reader: &mut Reader<'_>) -> Decoded<Option<Bytes>> {
@@ -669,6 +828,7 @@ mod tests {
             prefetch_rows: 50,
             defines: None,
             cursors_to_close: &[],
+            batch: BatchOptions::default(),
         };
 
         let options = request.options();

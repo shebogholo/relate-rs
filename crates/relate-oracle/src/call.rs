@@ -3,7 +3,7 @@ use std::time::Duration;
 use bytes::Buf;
 use relate_common::{Error, ErrorKind};
 
-use crate::connection::Connection;
+use crate::connection::{AbandonOutcome, Connection};
 use crate::proto::buffer::{Reader, Writer};
 use crate::proto::capabilities::Capabilities;
 use crate::proto::constants::*;
@@ -22,6 +22,7 @@ pub(crate) enum CallHandler {
     Protocol(ProtocolHandler),
     DataTypes(DataTypesHandler),
     Auth(AuthHandler),
+    Lob(Box<crate::proto::lob::LobHandler>),
 }
 
 impl Handler for CallHandler {
@@ -37,6 +38,7 @@ impl Handler for CallHandler {
             Self::Protocol(handler) => handler.handle(message_type, reader, caps),
             Self::DataTypes(handler) => handler.handle(message_type, reader, caps),
             Self::Auth(handler) => handler.handle(message_type, reader, caps),
+            Self::Lob(handler) => handler.handle(message_type, reader, caps),
         }
     }
 }
@@ -65,6 +67,7 @@ impl Connection {
         self.is_awaiting_response = true;
         let result = async {
             self.transport.flush().await?;
+            self.unconfirmed_closes.clear();
             self.receive_in_flight().await
         }
         .await;
@@ -215,9 +218,14 @@ impl Connection {
             self.in_flight = None;
             self.pending.clear();
             self.is_awaiting_response = false;
+            let unsent = std::mem::take(&mut self.unconfirmed_closes);
+            self.cursors_to_close.extend(unsent);
+            self.queue_in_flight_cursor_close();
+            self.abandon_outcome = AbandonOutcome::NotSent;
             return Ok(());
         }
         self.transport.flush().await?;
+        self.unconfirmed_closes.clear();
         if self.is_resetting {
             self.wait_for_reset().await?;
         }
@@ -261,18 +269,33 @@ impl Connection {
 
     fn settle_abandoned(&mut self) -> Result<(), Error> {
         let (outcome, _) = self.finish_in_flight()?;
+        let number = outcome.error.as_ref().map_or(0, |info| info.number);
+        self.abandon_outcome = if number == ERR_USER_CANCELLED {
+            AbandonOutcome::Cancelled
+        } else {
+            AbandonOutcome::Unknown
+        };
         let orphan = outcome
             .error
             .as_ref()
             .map(|info| u32::from(info.cursor_id))
             .filter(|id| *id != 0);
-        let expected = self.in_flight_cursor.take().filter(|id| *id != 0);
         if let Some(orphan) = orphan
-            && expected != Some(orphan)
+            && self.in_flight_cursor != Some(orphan)
+            && !self.cursors_to_close.contains(&orphan)
         {
             self.cursors_to_close.push(orphan);
         }
+        self.queue_in_flight_cursor_close();
         Ok(())
+    }
+
+    fn queue_in_flight_cursor_close(&mut self) {
+        if let Some(cursor) = self.in_flight_cursor.take().filter(|id| *id != 0)
+            && !self.cursors_to_close.contains(&cursor)
+        {
+            self.cursors_to_close.push(cursor);
+        }
     }
 
     pub(crate) async fn check_out_of_band(&mut self) -> Result<(), Error> {

@@ -8,6 +8,19 @@ use relate_common::{TlsConfig, TlsMode};
 
 const DEFAULT_PORT: u16 = 1521;
 const DEFAULT_TCPS_PORT: u16 = 2484;
+const DRCP_SERVER_TYPE: &str = "pooled";
+const PURITY_DEFAULT: u32 = 0;
+const PURITY_NEW: u32 = 1;
+const PURITY_SELF: u32 = 2;
+#[cfg(not(feature = "tls"))]
+const PLAINTEXT_MODE: &str = "disable";
+const LOCAL_HOSTS: [&str; 4] = ["localhost", "127.0.0.1", "::1", "[::1]"];
+
+fn is_local_host(host: &str) -> bool {
+    LOCAL_HOSTS
+        .iter()
+        .any(|local| local.eq_ignore_ascii_case(host))
+}
 const DEFAULT_SDU: u32 = 8192;
 const MIN_SDU: u32 = 512;
 const MAX_SDU: u32 = 2_097_152;
@@ -114,6 +127,55 @@ pub struct Config {
     pub(crate) machine: String,
     pub(crate) os_user: String,
     pub(crate) driver_name: String,
+    pub(crate) is_plaintext_allowed: bool,
+    pub(crate) is_11g_verifier_allowed: Option<bool>,
+    pub(crate) session_reset: SessionReset,
+    pub(crate) connection_class: Option<String>,
+    pub(crate) purity: Purity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Purity {
+    #[default]
+    Default,
+    New,
+    Reuse,
+}
+
+impl Purity {
+    pub(crate) fn wire_value(self) -> u32 {
+        match self {
+            Self::Default => PURITY_DEFAULT,
+            Self::New => PURITY_NEW,
+            Self::Reuse => PURITY_SELF,
+        }
+    }
+
+    fn descriptor_value(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::New => Some("NEW"),
+            Self::Reuse => Some("SELF"),
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, Error> {
+        match value.to_ascii_lowercase().as_str() {
+            "default" => Ok(Self::Default),
+            "new" => Ok(Self::New),
+            "self" | "reuse" => Ok(Self::Reuse),
+            other => Err(Error::config(format!(
+                "pool purity must be new or self, got {other:?}"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SessionReset {
+    None,
+    #[default]
+    Standard,
 }
 
 impl fmt::Debug for Config {
@@ -165,6 +227,11 @@ impl Default for Config {
             machine: sanitize(&env_or("HOSTNAME", "COMPUTERNAME", "localhost")),
             os_user: sanitize(&env_or("USER", "USERNAME", "")),
             driver_name: format!("relate-oracle thn : {}", env!("CARGO_PKG_VERSION")),
+            is_plaintext_allowed: false,
+            is_11g_verifier_allowed: None,
+            session_reset: SessionReset::Standard,
+            connection_class: None,
+            purity: Purity::Default,
         }
     }
 }
@@ -325,6 +392,114 @@ impl Config {
         {
             return Err(Error::config("tcps addresses need the tls feature"));
         }
+        for address in &self.addresses {
+            self.check_transport(address)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "tls")]
+    fn apply_tls_mode(&mut self, value: &str) -> Result<(), Error> {
+        let mode = TlsMode::parse(value)?;
+        if mode == TlsMode::Disable {
+            self.is_plaintext_allowed = true;
+        }
+        self.tls.mode = Some(mode);
+        Ok(())
+    }
+
+    #[cfg(not(feature = "tls"))]
+    fn apply_tls_mode(&mut self, value: &str) -> Result<(), Error> {
+        if value.eq_ignore_ascii_case(PLAINTEXT_MODE) {
+            self.is_plaintext_allowed = true;
+            return Ok(());
+        }
+        Err(Error::config(format!(
+            "TLS mode {value:?} needs the tls feature; only {PLAINTEXT_MODE} is available without it"
+        )))
+    }
+
+    pub fn drcp(mut self, connection_class: impl Into<String>) -> Self {
+        self.server_type = Some(DRCP_SERVER_TYPE.to_owned());
+        self.connection_class = Some(connection_class.into());
+        self
+    }
+
+    pub fn purity(mut self, purity: Purity) -> Self {
+        self.purity = purity;
+        self
+    }
+
+    pub fn is_drcp(&self) -> bool {
+        self.server_type
+            .as_deref()
+            .is_some_and(|server| server.eq_ignore_ascii_case(DRCP_SERVER_TYPE))
+    }
+
+    pub(crate) fn effective_purity(&self, is_pooled: bool) -> Purity {
+        match (self.purity, self.is_drcp()) {
+            (Purity::Default, true) if is_pooled => Purity::Reuse,
+            (Purity::Default, true) => Purity::New,
+            (purity, _) => purity,
+        }
+    }
+
+    pub fn session_reset(mut self, reset: SessionReset) -> Self {
+        self.session_reset = reset;
+        self
+    }
+
+    pub fn allow_11g_verifier(mut self, is_allowed: bool) -> Self {
+        self.is_11g_verifier_allowed = Some(is_allowed);
+        self
+    }
+
+    pub(crate) fn check_verifier(&self, host: &str, verifier_type: u32) -> Result<(), Error> {
+        if !crate::proto::auth::is_11g_verifier(verifier_type) {
+            return Ok(());
+        }
+        let is_allowed = self
+            .is_11g_verifier_allowed
+            .unwrap_or_else(|| is_local_host(host));
+        if !is_allowed {
+            return Err(Error::new(
+                relate_common::ErrorKind::Authentication,
+                format!(
+                    "{host} asked for the 11g SHA-1 password verifier, which is weak and may be a downgrade attack; \
+                     set allow_11g_verifier=true only if this account really has no 12c verifier"
+                ),
+            ));
+        }
+        tracing::warn!(
+            server = host,
+            "authenticating with the legacy 11g SHA-1 password verifier"
+        );
+        Ok(())
+    }
+
+    pub fn allow_plaintext(mut self, is_allowed: bool) -> Self {
+        self.is_plaintext_allowed = is_allowed;
+        self
+    }
+
+    fn is_plaintext_permitted(&self) -> bool {
+        #[cfg(feature = "tls")]
+        if self.tls.mode == Some(TlsMode::Disable) {
+            return true;
+        }
+        self.is_plaintext_allowed
+    }
+
+    pub(crate) fn check_transport(&self, address: &Address) -> Result<(), Error> {
+        if address.protocol == Protocol::Tcp
+            && !is_local_host(&address.host)
+            && !self.is_plaintext_permitted()
+        {
+            return Err(Error::config(format!(
+                "{address} is a remote host reached over plain TCP; use a tcps address for TLS, \
+                 or set tls=disable (allow_plaintext) to send credentials and data unencrypted"
+            )));
+        }
         Ok(())
     }
 
@@ -354,6 +529,14 @@ impl Config {
         }
         if let Some(server_type) = &self.server_type {
             parts.push_str(&format!("(SERVER={server_type})"));
+        }
+        if self.is_drcp() {
+            if let Some(class) = &self.connection_class {
+                parts.push_str(&format!("(POOL_CONNECTION_CLASS={class})"));
+            }
+            if let Some(purity) = self.purity.descriptor_value() {
+                parts.push_str(&format!("(POOL_PURITY={purity})"));
+            }
         }
         parts.push_str(&format!(
             "(CID=(PROGRAM={})(HOST={})(USER={}))(CONNECTION_ID={connection_id}))",
@@ -398,9 +581,21 @@ impl Config {
                     .iter_mut()
                     .for_each(|address| address.protocol = protocol);
             }
-            #[cfg(feature = "tls")]
-            "tls" | "ssl_mode" | "sslmode" | "tls_mode" => {
-                self.tls.mode = Some(TlsMode::parse(value)?)
+            "tls" | "ssl_mode" | "sslmode" | "tls_mode" => self.apply_tls_mode(value)?,
+            "allow_plaintext" => self.is_plaintext_allowed = parse_bool(key, value)?,
+            "allow_11g_verifier" => self.is_11g_verifier_allowed = Some(parse_bool(key, value)?),
+            "pool_connection_class" | "cclass" => self.connection_class = Some(value.to_owned()),
+            "pool_purity" | "purity" => self.purity = Purity::parse(value)?,
+            "session_reset" => {
+                self.session_reset = match value.to_ascii_lowercase().as_str() {
+                    "none" => SessionReset::None,
+                    "standard" => SessionReset::Standard,
+                    _ => {
+                        return Err(Error::config(format!(
+                            "session_reset must be none or standard, got {value:?}"
+                        )));
+                    }
+                }
             }
             #[cfg(feature = "tls")]
             "tls_root_certificates" | "sslrootcert" | "ssl_root_certificates" => {
@@ -726,6 +921,8 @@ mod descriptor {
             "SERVICE_NAME" => config.service_name = Some(value.to_owned()),
             "SID" => config.sid = Some(value.to_owned()),
             "SERVER" => config.server_type = Some(value.to_ascii_lowercase()),
+            "POOL_CONNECTION_CLASS" => config.connection_class = Some(value.to_owned()),
+            "POOL_PURITY" => config.purity = super::Purity::parse(value)?,
             "RETRY_COUNT" => config.retry_count = parse_number(key, value)?,
             "RETRY_DELAY" => config.retry_delay = parse_duration(value)?,
             "TRANSPORT_CONNECT_TIMEOUT" | "CONNECT_TIMEOUT" => {
@@ -814,6 +1011,95 @@ mod tests {
         let config: Config = "oracle://u:secret@h/s".parse().unwrap();
 
         assert!(!format!("{config:?}").contains("secret"));
+    }
+
+    #[test]
+    fn should_describePoolClassAndPurity_when_drcpEnabled() {
+        let config = Config::new()
+            .host("localhost", 1521)
+            .service_name("svc")
+            .user("u")
+            .drcp("APP")
+            .purity(Purity::Reuse);
+
+        let descriptor = config.connect_descriptor(&config.addresses[0], "id");
+
+        assert!(descriptor.contains("(SERVER=pooled)"), "{descriptor}");
+        assert!(
+            descriptor.contains("(POOL_CONNECTION_CLASS=APP)"),
+            "{descriptor}"
+        );
+        assert!(descriptor.contains("(POOL_PURITY=SELF)"), "{descriptor}");
+        assert_eq!(config.effective_purity(false), Purity::Reuse);
+        assert_eq!(
+            Config::new().drcp("A").effective_purity(true),
+            Purity::Reuse
+        );
+        assert_eq!(Config::new().drcp("A").effective_purity(false), Purity::New);
+    }
+
+    #[test]
+    fn should_refuse11gVerifier_when_hostIsRemoteAndNotAllowed() {
+        use crate::proto::constants::{VERIFIER_TYPE_11G_1, VERIFIER_TYPE_12C};
+        let config = Config::new();
+
+        let remote = config.check_verifier("db.example.com", VERIFIER_TYPE_11G_1);
+        let allowed = config
+            .clone()
+            .allow_11g_verifier(true)
+            .check_verifier("db.example.com", VERIFIER_TYPE_11G_1);
+        let local = config.check_verifier("localhost", VERIFIER_TYPE_11G_1);
+        let modern = config.check_verifier("db.example.com", VERIFIER_TYPE_12C);
+
+        assert_eq!(
+            remote.unwrap_err().kind(),
+            relate_common::ErrorKind::Authentication
+        );
+        assert!(allowed.is_ok());
+        assert!(local.is_ok());
+        assert!(modern.is_ok());
+    }
+
+    #[test]
+    fn should_refusePlainTcp_when_hostIsRemote() {
+        let config: Config = "oracle://u:p@db.example.com:1521/svc".parse().unwrap();
+
+        let error = config.validate().unwrap_err();
+
+        assert_eq!(error.kind(), relate_common::ErrorKind::Config);
+        assert!(error.to_string().contains("tcps"), "{error}");
+    }
+
+    #[test]
+    fn should_allowPlainTcp_when_hostIsLocal() {
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            let config: Config = format!("oracle://u:p@{host}:1521/svc").parse().unwrap();
+
+            assert!(config.validate().is_ok(), "{host}");
+        }
+    }
+
+    #[test]
+    fn should_allowPlainTcp_when_explicitlyOptedOut() {
+        let by_url: Config = "oracle://u:p@db.example.com:1521/svc?tls=disable"
+            .parse()
+            .unwrap();
+        let by_builder = Config::new()
+            .host("db.example.com", 1521)
+            .service_name("svc")
+            .user("u")
+            .allow_plaintext(true);
+
+        assert!(by_url.validate().is_ok());
+        assert!(by_builder.validate().is_ok());
+    }
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn should_allowRemoteHost_when_addressUsesTcps() {
+        let config: Config = "u/p@tcps://db.example.com:2484/svc".parse().unwrap();
+
+        assert!(config.validate().is_ok());
     }
 
     #[test]

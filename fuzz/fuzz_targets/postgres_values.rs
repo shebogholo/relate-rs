@@ -16,7 +16,9 @@ const TYPES: [Type; 8] = [
 ];
 
 fuzz_target!(|data: &[u8]| {
-    let Some((selector, raw)) = data.split_first() else { return };
+    let Some((selector, raw)) = data.split_first() else {
+        return;
+    };
     let ty = TYPES[usize::from(*selector) % TYPES.len()];
     let value = SqlValue::new(ty, Format::Binary, Some(raw), "fuzz");
     let _ = Decimal::from_sql(value);

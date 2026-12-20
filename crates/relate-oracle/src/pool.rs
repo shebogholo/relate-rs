@@ -1,13 +1,14 @@
 use relate_common::{ConnectionState, Error, PoolableConnection};
 
-use crate::config::Config;
+use crate::config::{Config, SessionReset};
 use crate::connection::Connection;
 
 impl PoolableConnection for Connection {
     type Config = Config;
 
     async fn connect(config: &Self::Config) -> Result<Self, Error> {
-        Connection::connect(config.clone()).await
+        let purity = config.effective_purity(true);
+        Connection::connect(config.clone().purity(purity)).await
     }
 
     fn state(&self) -> ConnectionState {
@@ -27,14 +28,69 @@ impl PoolableConnection for Connection {
     }
 
     async fn reset(&mut self) -> Result<(), Error> {
-        Connection::recover(self).await?;
-        if self.is_in_transaction {
-            Connection::rollback(self).await?;
-        }
-        Ok(())
+        Connection::reset_session(self).await
     }
 
     async fn close(self) {
         Connection::close(self).await;
+    }
+}
+
+const STANDARD_RESET_BLOCK: &str = "begin \
+rollback; \
+dbms_session.modify_package_state(dbms_session.reinitialize); \
+for item in (select distinct namespace from session_context) loop dbms_session.clear_all_context(item.namespace); end loop; \
+dbms_session.clear_identifier; \
+dbms_application_info.set_module(null, null); \
+dbms_application_info.set_client_info(null); \
+execute immediate 'alter session set current_schema = ' || dbms_assert.enquote_name(sys_context('userenv', 'session_user'), false); \
+execute immediate 'alter session set time_zone = ' || dbms_assert.enquote_literal(:1); \
+end;";
+
+impl Connection {
+    pub async fn reset_session(&mut self) -> Result<(), Error> {
+        Connection::recover(self).await?;
+        match self.config.session_reset {
+            SessionReset::None => {
+                if self.is_in_transaction {
+                    Connection::rollback(self).await?;
+                }
+            }
+            SessionReset::Standard => {
+                let time_zone = self.config.time_zone.clone();
+                self.call(STANDARD_RESET_BLOCK, &[&time_zone]).await?;
+            }
+        }
+        if self.config.is_drcp() {
+            self.release_drcp_session().await?;
+        }
+        Ok(())
+    }
+}
+
+impl Connection {
+    async fn release_drcp_session(&mut self) -> Result<(), Error> {
+        let closes = self.take_cursor_closes();
+        let mut body = crate::proto::buffer::Writer::new();
+        crate::proto::messages::close_cursors_piggyback(
+            &mut body,
+            &self.caps,
+            &mut self.sequence,
+            &closes,
+        );
+        let release = crate::proto::messages::session_release(&self.caps, &mut self.sequence);
+        body.raw(&release.into_inner());
+        self.transport.begin_request();
+        self.transport.queue_data(&body.into_inner());
+        let sent = self.transport.flush().await;
+        self.unconfirmed_closes.clear();
+        self.cache = crate::cache::StatementCache::new(self.config.statement_cache_size);
+        self.cursors_to_close.clear();
+        if let Err(error) = sent {
+            self.mark_closed("DRCP session release could not be sent");
+            return Err(error);
+        }
+        tracing::debug!("released the DRCP session back to the server pool");
+        Ok(())
     }
 }

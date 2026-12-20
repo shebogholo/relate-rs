@@ -1,10 +1,14 @@
 use bytes::Bytes;
 use relate_common::Error;
 
-use super::{BindValue, Column, EncodeContext, FromSql, OracleType, ToSql};
+use super::{BindValue, Column, EncodeContext, FromSql, OracleType, RefCursor, ToSql};
 use crate::proto::constants::*;
 
 const VARCHAR_BUFFER_FACTOR: u32 = 4;
+
+pub(crate) fn is_locator_type(ora_type: u8) -> bool {
+    matches!(ora_type, ORA_TYPE_CLOB | ORA_TYPE_BLOB | ORA_TYPE_BFILE)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Out {
@@ -77,6 +81,22 @@ impl Out {
     pub const fn boolean() -> Self {
         Self::new(ORA_TYPE_BOOLEAN, 0, TYPE_SIZE_BOOLEAN)
     }
+
+    pub const fn clob() -> Self {
+        Self::new(ORA_TYPE_CLOB, CS_FORM_IMPLICIT, TYPE_SIZE_LOB_LOCATOR)
+    }
+
+    pub const fn nclob() -> Self {
+        Self::new(ORA_TYPE_CLOB, CS_FORM_NCHAR, TYPE_SIZE_LOB_LOCATOR)
+    }
+
+    pub const fn blob() -> Self {
+        Self::new(ORA_TYPE_BLOB, 0, TYPE_SIZE_LOB_LOCATOR)
+    }
+
+    pub const fn cursor() -> Self {
+        Self::new(ORA_TYPE_CURSOR, 0, TYPE_SIZE_CURSOR)
+    }
 }
 
 impl ToSql for Out {
@@ -119,6 +139,7 @@ impl ToSql for InOut<'_> {
 pub struct OutValues {
     columns: Vec<Column>,
     values: Vec<Option<Option<Bytes>>>,
+    implicit_results: Vec<RefCursor>,
 }
 
 impl OutValues {
@@ -137,6 +158,7 @@ impl OutValues {
                 scale: 0,
                 max_size: bind.buffer_size,
                 is_nullable: true,
+                is_locator: is_locator_type(bind.ora_type),
             })
             .collect();
         let values = (0..binds.len())
@@ -147,7 +169,11 @@ impl OutValues {
                 is_output.then(|| values.get(index).cloned().flatten())
             })
             .collect();
-        Self { columns, values }
+        Self {
+            columns,
+            values,
+            implicit_results: Vec::new(),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -172,6 +198,17 @@ impl OutValues {
                     "bind position {index} is not an OUT or IN OUT parameter"
                 ))
             })?;
+        super::check_supported(column)?;
+        super::check_locator::<T>(column)?;
         T::from_sql(column, value.as_deref())
+    }
+
+    pub fn implicit_results(&self) -> &[RefCursor] {
+        &self.implicit_results
+    }
+
+    pub(crate) fn with_implicit_results(mut self, results: Vec<RefCursor>) -> Self {
+        self.implicit_results = results;
+        self
     }
 }

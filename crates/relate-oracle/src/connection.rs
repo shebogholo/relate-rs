@@ -30,6 +30,13 @@ pub(crate) enum Params<'a> {
     Named(&'a [NamedParam<'a>]),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AbandonOutcome {
+    NotSent,
+    Cancelled,
+    Unknown,
+}
+
 #[derive(Debug)]
 pub(crate) enum StatementOutput {
     Rows(Vec<Row>),
@@ -61,6 +68,9 @@ pub struct Connection {
     pub(crate) is_in_transaction: bool,
     pub(crate) needs_rollback: bool,
     pub(crate) in_flight_cursor: Option<u32>,
+    pub(crate) is_lob_locator_mode: bool,
+    pub(crate) unconfirmed_closes: Vec<u32>,
+    pub(crate) abandon_outcome: AbandonOutcome,
     pub(crate) in_flight: Option<InFlight>,
     pub(crate) pending: BytesMut,
     pub(crate) is_resetting: bool,
@@ -238,7 +248,6 @@ impl Connection {
             }
         }
         if self.needs_rollback {
-            self.needs_rollback = false;
             self.is_busy = true;
             let result = match tokio::time::timeout(deadline, self.simple_call(FUNC_ROLLBACK)).await
             {
@@ -249,7 +258,10 @@ impl Connection {
                 )),
             };
             match result {
-                Ok(()) => self.is_busy = false,
+                Ok(()) => {
+                    self.is_busy = false;
+                    self.needs_rollback = false;
+                }
                 Err(error) => {
                     self.mark_closed("rollback of abandoned transaction failed");
                     return Err(error.with_context(
@@ -296,7 +308,7 @@ impl Connection {
     }
 
     pub(crate) async fn simple_call(&mut self, function: u8) -> Result<(), Error> {
-        let cursors = std::mem::take(&mut self.cursors_to_close);
+        let cursors = self.take_cursor_closes();
         let body = simple_call(&self.caps, &mut self.sequence, function, &cursors);
         let (outcome, _) = self.exchange(body, CallHandler::Plain).await?;
         self.check_server_error(&outcome)
@@ -316,15 +328,37 @@ impl Connection {
     }
 
     pub(crate) async fn timed_out(&mut self, limit: Duration) -> Error {
+        self.abandon_outcome = AbandonOutcome::Unknown;
         let recovered = self.recover().await;
-        let error = Error::new(
-            ErrorKind::Timeout,
-            format!("call did not finish within {limit:?} and was cancelled on the server"),
-        );
+        let outcome = if recovered.is_ok() {
+            self.abandon_outcome
+        } else {
+            AbandonOutcome::Unknown
+        };
+        let message = match outcome {
+            AbandonOutcome::NotSent => {
+                format!("call did not finish within {limit:?}; it was never sent to the server")
+            }
+            AbandonOutcome::Cancelled => format!(
+                "call did not finish within {limit:?}; the server confirmed it was cancelled"
+            ),
+            AbandonOutcome::Unknown => format!(
+                "call did not finish within {limit:?}; its outcome is unknown (it may have completed, including a commit)"
+            ),
+        };
+        let error = Error::new(ErrorKind::Timeout, message)
+            .with_outcome_unknown(outcome == AbandonOutcome::Unknown)
+            .with_reached_server(outcome != AbandonOutcome::NotSent);
         match recovered {
             Ok(()) => error.with_connection_usable(true),
             Err(cause) => error.with_source(cause).with_connection_usable(false),
         }
+    }
+
+    pub(crate) fn take_cursor_closes(&mut self) -> Vec<u32> {
+        let closes = std::mem::take(&mut self.cursors_to_close);
+        self.unconfirmed_closes.clone_from(&closes);
+        closes
     }
 
     pub(crate) fn span(&self, operation: &str, sql: Option<&str>) -> tracing::Span {
@@ -462,6 +496,7 @@ pub struct Statement<'a, T> {
     sql: &'a str,
     params: Params<'a>,
     timeout: Option<Duration>,
+    is_lob_locator_mode: bool,
     output: PhantomData<fn() -> T>,
 }
 
@@ -480,12 +515,18 @@ impl<'a, T> Statement<'a, T> {
             sql,
             params,
             timeout: None,
+            is_lob_locator_mode: false,
             output: PhantomData,
         }
     }
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    pub fn lob_locators(mut self) -> Self {
+        self.is_lob_locator_mode = true;
         self
     }
 }
@@ -498,7 +539,12 @@ impl<'a, T: FromOutput + 'a> IntoFuture for Statement<'a, T> {
         Box::pin(async move {
             match self
                 .connection
-                .run(self.sql, self.params, self.timeout)
+                .run(
+                    self.sql,
+                    self.params,
+                    self.timeout,
+                    self.is_lob_locator_mode,
+                )
                 .await?
             {
                 StatementOutput::Rows(rows) => T::from_rows(rows),

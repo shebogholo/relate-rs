@@ -51,7 +51,11 @@ The driver tries addresses in order and follows listener redirects.
 | Key | Default | Meaning |
 |---|---|---|
 | `protocol` | `tcp` | `tcp` or `tcps` (TLS) |
-| `tls` | `verify-full` for `tcps` | `verify-full`, `verify-ca`, `require`, `insecure` |
+| `tls` | `verify-full` for `tcps` | `verify-full`, `verify-ca`, `require`, `insecure`; `disable` opts in to plain TCP for remote hosts |
+| `allow_plaintext` | false | Same opt-in as `tls=disable`: allow plain TCP to a remote host |
+| `allow_11g_verifier` | true for local hosts, false otherwise | Accept the legacy 11g SHA-1 password verifier |
+| `session_reset` | `standard` | What the pool clears on checkin: `standard` or `none` (see Pooling) |
+| `pool_connection_class`, `pool_purity` | none, default | DRCP class and purity (`new` or `self`); use with `server=pooled` |
 | `tls_root_certificates`, `tls_client_certificate`, `tls_client_key`, `tls_server_name` | Mozilla roots, none | TLS files and name override |
 | `connect_timeout` | 20 s | Per address, including TLS and authentication |
 | `retry_count`, `retry_delay` | 0, 1 s | Rounds over the address list |
@@ -70,8 +74,15 @@ The driver tries addresses in order and follows listener redirects.
 
 Durations accept `500ms`, `2s` or plain seconds. The password is held in a
 `Secret`: wiped on drop and printed as `***`. Authentication uses O5LOGON with
-11g or 12c password verifiers; the server must prove it knows the verifier
-before the connection is returned.
+the 12c password verifier; the server must prove it knows the verifier before
+the connection is returned. The legacy 11g SHA-1 verifier is refused for
+remote hosts unless `allow_11g_verifier=true`, because a server or attacker in
+the middle could otherwise downgrade the exchange.
+
+TLS is required for remote hosts. A `tcp` address to anything other than
+`localhost`, `127.0.0.1` or `::1` is refused at connect unless you opt in with
+`tls=disable` or `Config::allow_plaintext(true)`. Oracle cannot upgrade a plain
+connection to TLS, so use `tcps` addresses.
 
 ## Types
 
@@ -79,21 +90,98 @@ before the connection is returned.
 |---|---|
 | `NUMBER`, `BINARY_INTEGER` | `Decimal` (exact), `i8`…`i128`, `u8`…`u128` (range-checked), `Float` (explicitly lossy), `rust_decimal::Decimal` (feature) |
 | `BINARY_FLOAT`, `BINARY_DOUBLE` | `f32`, `f64` |
-| `VARCHAR2`, `CHAR`, `LONG`, `CLOB` | `String` |
+| `VARCHAR2`, `CHAR`, `LONG`, `CLOB` | `String`; `Lob` with `lob_locators()` |
 | `NVARCHAR2`, `NCHAR`, `NCLOB` | `String` (decoded from AL16UTF16); bind with `NString` |
-| `RAW`, `LONG RAW`, `BLOB` | `Vec<u8>` |
+| `RAW`, `LONG RAW`, `BLOB` | `Vec<u8>`; `Lob` with `lob_locators()`; `uuid::Uuid` from `RAW(16)` (feature) |
+| `JSON` (21c, 23ai) | `serde_json::Value` (feature `serde-json`) |
+| `VECTOR` (23ai) | `Vec<f32>`, `Vec<f64>`, `Vec<i8>`, `Vector` |
+| `REF CURSOR`, `CURSOR(...)` columns | `RefCursor`, read with `Connection::fetch_cursor` |
+| Object types, `XMLTYPE` | Not decoded: the row is returned and `get` on that column is `ErrorKind::Unsupported` |
 | `DATE`, `TIMESTAMP` | `Timestamp`, `chrono::NaiveDateTime`, `time::PrimitiveDateTime` (features) |
 | `TIMESTAMP WITH TIME ZONE` | `Timestamp` with offset or region, `chrono::DateTime<Utc/FixedOffset>`, `time::OffsetDateTime` |
+
+A `Timestamp` with an offset holds local wall-clock time in that offset:
+`Timestamp::new(2024, 1, 1, 0, 15, 0, 0).with_offset_minutes(-330)` is 05:45
+UTC, and `Display` prints `2024-01-01 00:15:00.000000000 -05:30`. The driver
+converts to UTC on the wire and back when reading. A value with a named time
+zone region holds UTC fields and prints `UTC (region N)`. Offsets that are not
+whole minutes are refused.
 | `INTERVAL DAY TO SECOND`, `INTERVAL YEAR TO MONTH` | `Interval` |
 | `BOOLEAN` (23ai) | `bool`; also from `NUMBER` 0/1 |
 | `ROWID`, `UROWID` | `String` |
 | anything | `Value` for dynamic code; `Option<T>` for NULL |
 
 Conversions return an error instead of silently losing data. `NUMBER` does not
-decode into `f64` unless you use `Float`. Out-of-range integers, truncated
+decode into `f64` unless you use `Float`. A JSON number becomes a
+`serde_json` number only when that is exact; otherwise decoding fails. Out-of-range integers, truncated
 values, and a `DATE` with a time of day decoded into `NaiveDate` are also
 errors. Nanoseconds are preserved. The driver rejects `Decimal` values with
 more than 40 significant digits when binding them.
+
+## Batches, RETURNING and cursors
+
+```rust,no_run
+use relate_oracle::{Connection, Lob, Out, Param, RefCursor};
+
+# async fn run(conn: &mut Connection) -> Result<(), relate_oracle::Error> {
+let rows: [&[Param<'_>]; 2] = [&[&1, &"a"], &[&2, &"b"]];
+let outcome = conn
+    .execute_many("INSERT INTO items (id, label) VALUES (:1, :2)", &rows)
+    .batch_errors(true)
+    .await?;
+for failed in &outcome.errors {
+    eprintln!("row {} failed: {}", failed.offset, failed.error);
+}
+
+let created = conn
+    .query("INSERT INTO items (id, label) VALUES (:1, :2) RETURNING id INTO :3", &[&3, &"c", &Out::number()])
+    .await?;
+
+let values = conn.call("BEGIN OPEN :1 FOR SELECT id FROM items; END;", &[&Out::cursor()]).await?;
+let cursor: RefCursor = values.get(0)?;
+let rows = conn.fetch_cursor(cursor).await?;
+
+let row = conn.query_one("SELECT body FROM documents WHERE id = 1", &[]).lob_locators().await?;
+let mut body: Lob = row.get(0)?;
+let first_kilobyte = conn.read_clob(&mut body, 1, 1024).await?;
+# let _ = (created, rows, first_kilobyte);
+# Ok(())
+# }
+```
+
+- `execute_many` sends every row in one round trip and reports a row count
+  per row. Without `batch_errors(true)` it stops at the first failing row and
+  returns that error with `row_offset`; rows before it stay in the open
+  transaction. With it, every row is attempted and failures are listed in
+  `BatchOutcome::errors`, ordered by row.
+- `RETURNING ... INTO` returns one row per affected row; pass an `Out` for
+  each returned value. `execute` returns the number of affected rows.
+- `RefCursor` values come from REF CURSOR OUT binds, `CURSOR(...)` columns
+  and implicit results (`OutValues::implicit_results`). `fetch_cursor` reads
+  all rows and closes the cursor; `close_cursor` closes one you do not read.
+- `lob_locators()` returns LOB columns as `Lob` locators. Read and write them
+  in pieces with `read_clob`, `read_blob`, `write_clob`, `write_blob`,
+  `trim_lob`, `lob_length`, or whole with `read_clob_to_end` and
+  `read_blob_to_end`. Offsets start at 1 and CLOB amounts count characters.
+  `Out::clob()` and `Out::blob()` return locators from PL/SQL; temporary LOBs
+  stay allocated in the session until you pass them to `free_lob`.
+
+## Pooling
+
+`relate-pool` calls `reset()` on every checkin. With `session_reset=standard`
+(the default) one round trip rolls back, reinitialises PL/SQL package state,
+clears application contexts, the client identifier, module, action and client
+info, and restores `CURRENT_SCHEMA` and the session time zone. It does not
+reset other `ALTER SESSION` settings (NLS, optimizer), enabled roles, or rows
+in global temporary tables declared `ON COMMIT PRESERVE ROWS`. If a context
+cannot be cleared (for example one only its trusted package may change), the
+reset fails and the pool discards the session instead of lending it out.
+`session_reset=none` only rolls back.
+
+With DRCP (`server=pooled`, `pool_connection_class`), pooled connections
+default to purity `SELF` and standalone ones to `NEW`. On checkin the session
+is reset and then released to the server pool; the statement cache is cleared
+because the next call may attach to a different server session.
 
 ## Failure behavior
 
@@ -102,12 +190,21 @@ more than 40 significant digits when binding them.
 | `query`, `query_one`, `query_opt`, `execute` (and `_named`) | `Err` with `ORA-nnnnn`, message, position; connection `Ready` | Break sent, reset completed; `ErrorKind::Timeout`; `Ready` after recovery, else `Closed` | `NeedsRecovery`; next call drains or breaks and resets | `ConnectionLost`; `Closed` |
 | Error part-way through a fetch | `Err`; rows already fetched are discarded; `Ready` | As above | As above | As above |
 | `call` (PL/SQL with `Out`/`InOut`) | `Err`; OUT values not returned; `Ready` | As above | As above | As above |
+| `execute_many` | Without batch errors: `Err` with `row_offset`; with them: errors per row | As above | As above | As above |
+| `fetch_cursor`, LOB operations | `Err`; `Ready` | As above | As above | As above |
 | `begin`, `commit`, `rollback` | `Err`; `begin` refuses if uncommitted work exists | As above | Dropped `Transaction` is rolled back before the next statement | As above |
 | `ping` | `Err` | As above | As above | As above |
 | `close` | Logged; socket closed | Bounded by `recovery_timeout` | Socket closed | Socket closed |
 
 Statements invalidated by the server (ORA-01003, ORA-04068, changed column
-types) are parsed again once, automatically. `is_retryable()` is true only for
+types) are parsed again once, automatically. PL/SQL blocks are never retried:
+ORA-04068 is returned so the caller decides, because the block may already
+have run part of its work.
+
+A timeout error says whether the outcome is known. `is_outcome_unknown()` is
+false when the request was never sent or the server confirmed the cancel
+(ORA-01013), and true otherwise: the statement, including a `COMMIT`, may
+have completed. `is_retryable()` is true only for
 deadlocks and serialization failures, or when the request never reached the
 server.
 
@@ -136,15 +233,10 @@ login.
   requires it is refused at connect with a clear error.
 - The database character set must be AL32UTF8 or UTF8, the national
   character set AL16UTF16 or UTF8.
-- Not yet supported: LOB streaming and LOB OUT binds (CLOB/BLOB columns are
-  fetched inline up to `max_value_size`), DML `RETURNING INTO`, REF CURSOR and
-  object columns, implicit result sets, array DML, DRCP session tagging,
-  token authentication, and decoding `JSON`/`VECTOR` values.
-- Selecting a REF CURSOR or object column is a protocol error that closes
-  the connection, because its rows cannot be skipped safely. The connection
-  reports `Closed`; it is never reused in an unknown state.
-- Oracle cannot upgrade a plain connection to TLS, so TLS is used only for
-  `tcps` addresses. Use `tcps` for every remote database.
+- Not yet supported: decoding object types and `XMLTYPE`, sparse vectors,
+  binding JSON and VECTOR values, BFILE operations, DRCP session tagging,
+  scrollable cursors, token authentication (IAM, Entra ID), and proxy users.
+- `RETURNING INTO` cannot be combined with `execute_many`.
 
 Protocol knowledge comes from python-oracledb thin mode; see `NOTICE`.
 

@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -17,10 +17,10 @@ repository = "https://github.com/shebogholo/relate-rs"
 authors = ["relate contributors"]
 
 [workspace.dependencies]
-relate-common = { path = "crates/relate-common", version = "0.1.0", default-features = false }
-relate-postgres = { path = "crates/relate-postgres", version = "0.1.0", default-features = false }
-relate-oracle = { path = "crates/relate-oracle", version = "0.1.0", default-features = false }
-relate-pool = { path = "crates/relate-pool", version = "0.1.0" }
+relate-common = { path = "crates/relate-common", version = "0.2.0", default-features = false }
+relate-postgres = { path = "crates/relate-postgres", version = "0.2.0", default-features = false }
+relate-oracle = { path = "crates/relate-oracle", version = "0.2.0", default-features = false }
+relate-pool = { path = "crates/relate-pool", version = "0.2.0" }
 tokio = { version = "1.54", default-features = false }
 bytes = "1.12"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }

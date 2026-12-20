@@ -5,6 +5,7 @@ pub struct ParsedStatement {
     pub kind: StatementKind,
     pub bind_names: Vec<String>,
     pub is_returning: bool,
+    pub return_bind_start: Option<usize>,
     pub keyword: String,
 }
 
@@ -35,6 +36,7 @@ impl Scanner {
             kind: StatementKind::Other,
             bind_names: Vec::new(),
             is_returning: false,
+            return_bind_start: None,
             keyword: String::new(),
         };
         let mut saw_returning = false;
@@ -83,6 +85,9 @@ impl Scanner {
                 *saw_returning = true;
             } else if *saw_returning && upper == "INTO" {
                 statement.is_returning = true;
+                statement
+                    .return_bind_start
+                    .get_or_insert(statement.bind_names.len());
             }
         }
         false
@@ -247,6 +252,10 @@ mod tests {
     #[test]
     fn should_detectReturningInto_when_dmlReturnsValues() {
         assert!(parse("insert into t values (:1) returning id into :2").is_returning);
+        assert_eq!(
+            parse("update t set a = :a where b = :b returning c, d into :c, :d").return_bind_start,
+            Some(2)
+        );
         assert!(!parse("select returning into from t").is_returning);
     }
 

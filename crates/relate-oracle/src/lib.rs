@@ -10,6 +10,7 @@
 )]
 #![doc = include_str!("../README.md")]
 
+mod batch;
 mod cache;
 mod call;
 mod config;
@@ -18,6 +19,7 @@ mod error;
 mod execute;
 #[doc(hidden)]
 pub mod fuzzing;
+mod lob;
 mod pool;
 pub mod proto;
 mod row;
@@ -30,13 +32,14 @@ pub use relate_common::{
     ConnectionState, DatabaseError, Decimal, Error, ErrorKind, Interval, Secret,
 };
 
-pub use config::{Address, AuthMode, Config, Protocol};
+pub use batch::{BatchOutcome, BatchRowError, ExecuteMany};
+pub use config::{Address, AuthMode, Config, Protocol, Purity, SessionReset};
 pub use connection::{
     Connection, FromOutput, NamedParam, Param, ServerVersion, Statement, Transaction,
 };
 pub use error::kind_for as error_kind_for_code;
 pub use row::{ColumnIndex, Row};
 pub use types::{
-    Column, Date, Float, FromSql, InOut, NString, OracleType, Out, OutValues, TimeZone, Timestamp,
-    ToSql, Value,
+    Column, Date, Float, FromSql, InOut, Lob, LobKind, NString, OracleType, Out, OutValues,
+    RefCursor, TimeZone, Timestamp, ToSql, Value, Vector,
 };

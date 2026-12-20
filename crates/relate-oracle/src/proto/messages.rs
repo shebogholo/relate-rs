@@ -281,6 +281,8 @@ pub struct AuthPhaseTwo<'a> {
     pub client_version: u32,
     pub alter_session: &'a str,
     pub edition: Option<&'a str>,
+    pub connection_class: Option<&'a str>,
+    pub purity: u32,
 }
 
 pub fn auth_phase_two(
@@ -292,7 +294,9 @@ pub fn auth_phase_two(
     let mut writer = Writer::new();
     let pairs = AUTH_PHASE_TWO_BASE_PAIRS
         + u32::from(phase.speedy_key_hex.is_some())
-        + u32::from(phase.edition.is_some());
+        + u32::from(phase.edition.is_some())
+        + u32::from(phase.connection_class.is_some())
+        + u32::from(phase.purity != 0);
     function_header(&mut writer, caps, sequence, FUNC_AUTH_PHASE_TWO);
     auth_header(
         &mut writer,
@@ -342,6 +346,32 @@ pub fn auth_phase_two(
     if let Some(edition) = phase.edition {
         key_value(&mut writer, "AUTH_ORA_EDITION", edition, 0);
     }
+    if let Some(class) = phase.connection_class {
+        key_value(&mut writer, "AUTH_KPPL_CONN_CLASS", class, 0);
+    }
+    if phase.purity != 0 {
+        key_value(
+            &mut writer,
+            "AUTH_KPPL_PURITY",
+            &phase.purity.to_string(),
+            KEY_VALUE_FLAG_SPECIAL,
+        );
+    }
+    writer
+}
+
+pub fn session_release(caps: &Capabilities, sequence: &mut Sequence) -> Writer {
+    let mut writer = Writer::new();
+    write_call_header(
+        &mut writer,
+        caps,
+        sequence,
+        MSG_TYPE_ONEWAY_FUNCTION,
+        FUNC_SESSION_RELEASE,
+    );
+    writer.u8(POINTER_ABSENT);
+    writer.u8(0);
+    writer.ub4(DRCP_RELEASE_NORMAL);
     writer
 }
 

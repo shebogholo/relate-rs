@@ -29,6 +29,7 @@ impl ColumnInfo {
             scale: self.scale,
             max_size: self.max_size,
             is_nullable: self.is_nullable,
+            is_locator: self.is_fetched_as_locator(),
         }
     }
 
@@ -39,8 +40,18 @@ impl ColumnInfo {
         )
     }
 
+    pub fn is_fetched_as_locator(&self) -> bool {
+        matches!(
+            self.ora_type,
+            ORA_TYPE_CLOB | ORA_TYPE_BLOB | ORA_TYPE_BFILE
+        ) && self.fetch_ora_type == self.ora_type
+    }
+
     pub fn needs_define(&self) -> bool {
-        matches!(self.ora_type, ORA_TYPE_CLOB | ORA_TYPE_BLOB)
+        matches!(
+            self.ora_type,
+            ORA_TYPE_CLOB | ORA_TYPE_BLOB | ORA_TYPE_JSON | ORA_TYPE_VECTOR
+        )
     }
 
     pub fn defined_for_inline_fetch(mut self) -> Self {

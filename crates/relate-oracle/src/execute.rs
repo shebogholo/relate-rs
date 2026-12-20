@@ -10,14 +10,19 @@ use crate::connection::{Connection, Params, StatementOutput};
 use crate::error::{database_error, is_integrity_error};
 use crate::proto::constants::*;
 use crate::proto::describe::ColumnInfo;
-use crate::proto::execute::{ExecuteHandler, ExecuteRequest, StatementKind, execute_request};
+use crate::proto::execute::{
+    BatchOptions, ExecuteHandler, ExecuteRequest, StatementKind, execute_request,
+};
 use crate::proto::messages::fetch_request;
 use crate::proto::response::ErrorInfo;
 use crate::row::Row;
 use crate::statement;
-use crate::types::{BindValue, Column, EncodeContext, OutValues};
+use crate::types::{BindValue, Column, EncodeContext, OutValues, RefCursor};
 
 const MAX_ATTEMPTS: usize = 2;
+const CURSOR_OPERATION: &str = "FETCH";
+const LOCATOR_CACHE_PREFIX: &str = "\u{0}lob-locators\u{0}";
+const CURSOR_STATEMENT: &str = "SELECT";
 
 enum Step {
     Done(StatementOutput),
@@ -31,8 +36,10 @@ impl Connection {
         sql: &str,
         params: Params<'_>,
         timeout: Option<Duration>,
+        is_lob_locator_mode: bool,
     ) -> Result<StatementOutput, Error> {
         self.ensure_usable().await?;
+        self.is_lob_locator_mode = is_lob_locator_mode;
         let timeout = timeout.or(self.config.statement_timeout);
         let keyword = statement::parse(first_words(sql)).keyword;
         let span = self.span(&keyword, Some(sql));
@@ -61,23 +68,15 @@ impl Connection {
         sql: &str,
         params: Params<'_>,
     ) -> Result<StatementOutput, Error> {
+        let key = self.cache_key(sql);
         let mut entry = self
             .cache
-            .take(sql)
+            .take(&key)
             .unwrap_or_else(|| CachedStatement::new(Arc::new(statement::parse(sql))));
-        if entry.parsed.is_returning {
-            self.store(sql, entry);
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "DML RETURNING INTO is not supported yet",
-            )
-            .with_connection_usable(true)
-            .with_reached_server(false));
-        }
         let binds = match self.encode_binds(&entry.parsed.bind_names, entry.parsed.kind, params) {
             Ok(binds) => binds,
             Err(error) => {
-                self.store(sql, entry);
+                self.store(&key, entry);
                 return Err(error);
             }
         };
@@ -87,7 +86,7 @@ impl Connection {
             self.in_flight_cursor = None;
             match step {
                 Step::Done(output) => {
-                    self.store(sql, entry);
+                    self.store(&key, entry);
                     return Ok(output);
                 }
                 Step::Reparse if attempt < MAX_ATTEMPTS => {
@@ -105,7 +104,7 @@ impl Connection {
                     .with_connection_usable(true));
                 }
                 Step::Failed(error) => {
-                    self.store(sql, entry);
+                    self.store(&key, entry);
                     return Err(error);
                 }
             }
@@ -114,6 +113,66 @@ impl Connection {
             Error::new(ErrorKind::Other, "statement retry limit reached")
                 .with_connection_usable(true),
         )
+    }
+
+    pub async fn fetch_cursor(&mut self, cursor: RefCursor) -> Result<Vec<Row>, Error> {
+        self.ensure_usable().await?;
+        let span = self.span(CURSOR_OPERATION, None);
+        let timeout = self.config.statement_timeout;
+        let call = async {
+            self.is_busy = true;
+            let result = self.fetch_cursor_rows(&cursor).await;
+            self.is_busy = false;
+            result
+        }
+        .instrument(span.clone());
+        match timeout {
+            None => call.await,
+            Some(limit) => match tokio::time::timeout(limit, call).await {
+                Ok(result) => result,
+                Err(_) => Err(self.timed_out(limit).instrument(span).await),
+            },
+        }
+    }
+
+    pub fn close_cursor(&mut self, cursor: RefCursor) {
+        self.cursors_to_close.push(cursor.cursor_id());
+    }
+
+    async fn fetch_cursor_rows(&mut self, cursor: &RefCursor) -> Result<Vec<Row>, Error> {
+        self.is_lob_locator_mode = false;
+        let mut entry = CachedStatement::new(Arc::new(statement::parse(CURSOR_STATEMENT)));
+        entry.cursor_id = cursor.cursor_id();
+        entry.set_columns(cursor.column_info());
+        self.in_flight_cursor = Some(entry.cursor_id);
+        let step = if needs_define(&entry) {
+            self.define_and_fetch(&mut entry).await?
+        } else {
+            let handler = ExecuteHandler::for_query(entry.columns.clone());
+            self.fetch_rest(&mut entry, handler, true).await?
+        };
+        self.in_flight_cursor = None;
+        if entry.cursor_id != 0 && !self.is_closed {
+            self.cursors_to_close.push(entry.cursor_id);
+        }
+        match step {
+            Step::Done(StatementOutput::Rows(rows)) => Ok(rows),
+            Step::Failed(error) => Err(error),
+            Step::Done(_) => Err(Error::protocol("cursor fetch returned no rows result")),
+            Step::Reparse => Err(Error::new(
+                ErrorKind::Other,
+                "the server invalidated the REF CURSOR before it was fetched",
+            )
+            .with_connection_usable(true)),
+        }
+    }
+
+    fn cache_key(&self, sql: &str) -> String {
+        if self.is_lob_locator_mode {
+            format!("{LOCATOR_CACHE_PREFIX}{sql}")
+        } else {
+            sql.to_owned()
+        }
     }
 
     fn store(&mut self, sql: &str, entry: CachedStatement) {
@@ -189,7 +248,11 @@ impl Connection {
     ) -> Result<Step, Error> {
         let kind = entry.parsed.kind;
         let is_query = kind == StatementKind::Query;
-        let cursors = std::mem::take(&mut self.cursors_to_close);
+        let return_bind_start = entry
+            .parsed
+            .return_bind_start
+            .filter(|_| entry.parsed.is_returning);
+        let cursors = self.take_cursor_closes();
         let request = ExecuteRequest {
             cursor_id: entry.cursor_id,
             sql: sql.as_bytes(),
@@ -202,12 +265,16 @@ impl Connection {
             },
             defines: None,
             cursors_to_close: &cursors,
+            batch: BatchOptions {
+                return_bind_start,
+                ..BatchOptions::default()
+            },
         };
         let body = execute_request(&self.caps, &mut self.sequence, &request);
-        let handler = if is_query {
-            ExecuteHandler::for_query(entry.columns.clone())
-        } else {
-            ExecuteHandler::for_statement(binds.to_vec())
+        let handler = match (is_query, return_bind_start) {
+            (true, _) => ExecuteHandler::for_query(entry.columns.clone()),
+            (false, Some(start)) => ExecuteHandler::for_returning(binds.to_vec(), start),
+            (false, None) => ExecuteHandler::for_statement(binds.to_vec()),
         };
         let (outcome, mut handler) = self.execute_call(body, handler).await?;
         let info = outcome.error.clone().unwrap_or_default();
@@ -215,7 +282,7 @@ impl Connection {
             entry.cursor_id = u32::from(info.cursor_id);
         }
         if let Some(columns) = handler.described.take() {
-            let columns = keep_defines(entry, columns);
+            let columns = keep_defines(entry, columns, self.is_lob_locator_mode);
             entry.set_columns(columns);
         }
         if let Some(step) = self.failure_step(entry, &info, is_query) {
@@ -231,12 +298,21 @@ impl Connection {
             ));
         }
         if kind == StatementKind::Plsql {
+            let implicit_results = std::mem::take(&mut handler.implicit_results)
+                .into_iter()
+                .map(|result| RefCursor::new(u32::from(result.cursor_id), result.columns))
+                .collect();
             let values = OutValues::new(
                 binds,
                 handler.bind_directions.as_deref(),
                 std::mem::take(&mut handler.out_values),
-            );
+            )
+            .with_implicit_results(implicit_results);
             return Ok(Step::Done(StatementOutput::Out(values)));
+        }
+        if let Some(start) = return_bind_start {
+            let names = entry.parsed.bind_names.get(start..).unwrap_or_default();
+            return returning_rows(binds, start, names, handler.returned).map(Step::Done);
         }
         if !is_query {
             return Ok(Step::Done(StatementOutput::Count(info.row_count)));
@@ -272,14 +348,17 @@ impl Connection {
         if number == 0 || (is_query && number == ERR_NO_DATA_FOUND) {
             return None;
         }
-        let is_reparse = matches!(
-            number,
-            ERR_CURSOR_NOT_PARSED | ERR_PACKAGE_STATE_DISCARDED | ERR_INVALID_CURSOR
-        ) || (is_query
+        let is_plsql = entry.parsed.kind == StatementKind::Plsql;
+        let is_reparse = (!is_plsql
             && matches!(
                 number,
-                ERR_VAR_NOT_IN_SELECT_LIST | ERR_INCONSISTENT_DATA_TYPES
-            ));
+                ERR_CURSOR_NOT_PARSED | ERR_PACKAGE_STATE_DISCARDED | ERR_INVALID_CURSOR
+            ))
+            || (is_query
+                && matches!(
+                    number,
+                    ERR_VAR_NOT_IN_SELECT_LIST | ERR_INCONSISTENT_DATA_TYPES
+                ));
         if is_reparse {
             return Some(Step::Reparse);
         }
@@ -299,12 +378,16 @@ impl Connection {
                 "query needs a define step but the server did not describe it",
             ));
         };
-        let defined: Arc<[ColumnInfo]> = columns
-            .iter()
-            .cloned()
-            .map(ColumnInfo::defined_for_inline_fetch)
-            .collect();
-        let cursors = std::mem::take(&mut self.cursors_to_close);
+        let defined: Arc<[ColumnInfo]> = if self.is_lob_locator_mode {
+            columns.clone()
+        } else {
+            columns
+                .iter()
+                .cloned()
+                .map(ColumnInfo::defined_for_inline_fetch)
+                .collect()
+        };
+        let cursors = self.take_cursor_closes();
         let request = ExecuteRequest {
             cursor_id: entry.cursor_id,
             sql: &[],
@@ -313,6 +396,7 @@ impl Connection {
             prefetch_rows: self.config.prefetch_rows,
             defines: Some(&defined),
             cursors_to_close: &cursors,
+            batch: BatchOptions::default(),
         };
         let body = execute_request(&self.caps, &mut self.sequence, &request);
         let (outcome, mut handler) = self
@@ -337,7 +421,7 @@ impl Connection {
     ) -> Result<Step, Error> {
         while has_more {
             let before = handler.rows.len();
-            let cursors = std::mem::take(&mut self.cursors_to_close);
+            let cursors = self.take_cursor_closes();
             let body = fetch_request(
                 &self.caps,
                 &mut self.sequence,
@@ -361,7 +445,7 @@ impl Connection {
                 .with_connection_usable(true),
             ));
         }
-        if handler.saw_lob_locator {
+        if handler.saw_lob_locator && !self.is_lob_locator_mode {
             return Err(Error::protocol(
                 "server returned LOB locators for a query that was defined for inline LOB data",
             ));
@@ -376,6 +460,38 @@ impl Connection {
     }
 }
 
+fn returning_rows(
+    binds: &[BindValue],
+    start: usize,
+    names: &[String],
+    returned: Vec<Vec<Option<bytes::Bytes>>>,
+) -> Result<StatementOutput, Error> {
+    let columns: Arc<[Column]> = binds
+        .iter()
+        .skip(start)
+        .zip(names)
+        .map(|(bind, name)| Column::for_bind(name, bind))
+        .collect();
+    let row_count = returned.first().map_or(0, Vec::len);
+    if returned.iter().any(|values| values.len() != row_count) {
+        return Err(Error::protocol(
+            "server returned different row counts for the RETURNING binds",
+        ));
+    }
+    let mut columns_of_values: Vec<std::vec::IntoIter<Option<bytes::Bytes>>> =
+        returned.into_iter().map(Vec::into_iter).collect();
+    let rows = (0..row_count)
+        .map(|_| {
+            let values = columns_of_values
+                .iter_mut()
+                .map(|values| values.next().flatten())
+                .collect();
+            Row::new(columns.clone(), values)
+        })
+        .collect();
+    Ok(StatementOutput::Rows(rows))
+}
+
 fn needs_define(entry: &CachedStatement) -> bool {
     !entry.is_defined
         && entry
@@ -384,8 +500,12 @@ fn needs_define(entry: &CachedStatement) -> bool {
             .is_some_and(|columns| columns.iter().any(ColumnInfo::needs_define))
 }
 
-fn keep_defines(entry: &CachedStatement, described: Arc<[ColumnInfo]>) -> Arc<[ColumnInfo]> {
-    if !entry.is_defined {
+fn keep_defines(
+    entry: &CachedStatement,
+    described: Arc<[ColumnInfo]>,
+    is_lob_locator_mode: bool,
+) -> Arc<[ColumnInfo]> {
+    if !entry.is_defined || is_lob_locator_mode {
         return described;
     }
     described

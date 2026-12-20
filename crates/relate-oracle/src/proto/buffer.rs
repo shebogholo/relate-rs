@@ -176,19 +176,33 @@ impl<'a> Reader<'a> {
     }
 
     fn chunked(&mut self) -> Decoded<Vec<u8>> {
-        let mut out = Vec::new();
+        let total = self.clone().chunked_len()?;
+        let mut out = Vec::with_capacity(total);
         for _ in 0..MAX_CHUNKS {
             let len = self.ub4()? as usize;
             if len == 0 {
                 return Ok(out);
             }
-            if out.len().saturating_add(len) > self.max_value_size {
+            out.extend_from_slice(self.raw(len)?);
+        }
+        invalid("too many chunks in long value")
+    }
+
+    fn chunked_len(&mut self) -> Decoded<usize> {
+        let mut total: usize = 0;
+        for _ in 0..MAX_CHUNKS {
+            let len = self.ub4()? as usize;
+            if len == 0 {
+                return Ok(total);
+            }
+            total = total.saturating_add(len);
+            if total > self.max_value_size {
                 return invalid(format!(
                     "server sent a value larger than the configured maximum of {} bytes",
                     self.max_value_size
                 ));
             }
-            out.extend_from_slice(self.raw(len)?);
+            self.skip(len)?;
         }
         invalid("too many chunks in long value")
     }
@@ -360,6 +374,37 @@ impl Writer {
 
 #[cfg(test)]
 mod tests {
+    fn long_value(len: usize) -> Vec<u8> {
+        let mut writer = Writer::new();
+        writer.bytes_with_length(&vec![7u8; len]);
+        writer.into_inner().to_vec()
+    }
+
+    #[test]
+    fn should_parseInLinearTime_when_largeValueArrivesPacketByPacket() {
+        let data = long_value(16 * 1024 * 1024);
+        let started = std::time::Instant::now();
+        let mut parsed = None;
+
+        for end in (8 * 1024..=data.len())
+            .step_by(8 * 1024)
+            .chain([data.len()])
+        {
+            let mut reader = Reader::with_max_value_size(&data[..end], usize::MAX);
+            if let Ok(value) = reader.bytes() {
+                parsed = value;
+                break;
+            }
+        }
+
+        assert_eq!(parsed.map(|value| value.len()), Some(16 * 1024 * 1024));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
     use super::*;
 
     #[test]

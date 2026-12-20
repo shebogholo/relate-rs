@@ -81,6 +81,10 @@ pub fn generate_verifier(
 
 type PasswordHash = (Zeroizing<Vec<u8>>, Option<Zeroizing<Vec<u8>>>, usize);
 
+pub fn is_11g_verifier(verifier_type: u32) -> bool {
+    matches!(verifier_type, VERIFIER_TYPE_11G_1 | VERIFIER_TYPE_11G_2)
+}
+
 fn password_hash(
     password: &[u8],
     verifier_data: &[u8],

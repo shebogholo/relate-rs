@@ -147,7 +147,9 @@ async fn should_decodeTemporalTypes_when_timeZonesPresent() {
     );
     let with_zone = row.get::<Timestamp>(2).unwrap();
     assert_eq!(with_zone.offset_minutes(), Some(-330));
-    assert_eq!((with_zone.hour, with_zone.minute), (18, 44));
+    assert_eq!((with_zone.hour, with_zone.minute), (13, 14));
+    let utc = with_zone.to_utc().unwrap();
+    assert_eq!((utc.hour, utc.minute), (18, 44));
     assert_eq!(
         row.get::<Interval>(3).unwrap(),
         Interval::new(

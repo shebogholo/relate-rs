@@ -45,8 +45,22 @@ up() {
   wait_for relate-pg-md5 "ready to accept connections" 60
   if [ "${SKIP_ORACLE:-0}" != "1" ]; then
     wait_for relate-ora "DATABASE IS READY TO USE" 600
+    prepare_oracle
   fi
   echo "databases are up"
+}
+
+prepare_oracle() {
+  docker exec -i relate-ora sqlplus -s / as sysdba <<'SQL'
+whenever sqlerror continue
+exec dbms_connection_pool.start_pool();
+alter session set container = FREEPDB1;
+grant select on v_$open_cursor to relate;
+grant select on v_$session to relate;
+grant select on v_$mystat to relate;
+grant select on v_$statname to relate;
+exit
+SQL
 }
 
 down() {

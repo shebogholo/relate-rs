@@ -1,18 +1,26 @@
+mod cursor;
 mod datetime;
 mod float;
+mod lob;
 mod number;
+#[cfg(feature = "serde-json")]
+mod oson;
 mod out;
 mod rowid;
+mod vector;
 #[cfg(feature = "chrono")]
 mod with_chrono;
 #[cfg(feature = "time")]
 mod with_time;
+#[cfg(feature = "uuid")]
+mod with_uuid;
 
 use std::fmt;
 
 use relate_common::{Decimal, Error, ErrorKind, Interval};
 
 use crate::proto::constants::*;
+pub use cursor::RefCursor;
 pub use datetime::{TimeZone, Timestamp};
 pub(crate) use datetime::{
     decode_interval_ds, decode_interval_ym, decode_timestamp, encode_date, encode_interval_ds,
@@ -21,9 +29,15 @@ pub(crate) use datetime::{
 pub(crate) use float::{
     decode_binary_double, decode_binary_float, encode_binary_double, encode_binary_float,
 };
+pub use lob::{Lob, LobKind};
+pub(crate) use lob::{
+    LobEncoding, decode_text as decode_lob_text, encode_text as encode_lob_text, text_units,
+};
 pub(crate) use number::{decode_number, encode_number};
 pub use out::{InOut, Out, OutValues};
 pub(crate) use rowid::{RowidParts, decode_urowid, encode_rowid};
+pub use vector::Vector;
+pub(crate) use vector::decode_vector;
 
 const VARCHAR_BUFFER_FACTOR: u32 = 4;
 const NULL_BUFFER_CHARS: u32 = 1;
@@ -167,6 +181,7 @@ pub struct Column {
     pub(crate) scale: i8,
     pub(crate) max_size: u32,
     pub(crate) is_nullable: bool,
+    pub(crate) is_locator: bool,
 }
 
 impl Column {
@@ -264,8 +279,54 @@ pub trait ToSql: fmt::Debug + Sync {
     fn to_sql(&self, context: &EncodeContext) -> Result<BindValue, Error>;
 }
 
+impl Column {
+    pub(crate) fn for_bind(name: &str, bind: &BindValue) -> Self {
+        Self {
+            name: name.to_ascii_uppercase(),
+            oracle_type: OracleType::from_wire(bind.ora_type, bind.csfrm),
+            precision: 0,
+            scale: 0,
+            max_size: bind.buffer_size,
+            is_nullable: true,
+            is_locator: out::is_locator_type(bind.ora_type),
+        }
+    }
+}
+
+pub(crate) fn check_supported(column: &Column) -> Result<(), Error> {
+    match column.oracle_type {
+        OracleType::Object | OracleType::Unknown(_) => Err(Error::new(
+            ErrorKind::Unsupported,
+            format!(
+                "column {} has a type relate cannot decode ({:?}); select its attributes or serialise it to JSON in SQL",
+                column.name, column.oracle_type
+            ),
+        )
+        .with_connection_usable(true)),
+        _ => Ok(()),
+    }
+}
+
 pub trait FromSql: Sized {
     fn from_sql(column: &Column, raw: Option<&[u8]>) -> Result<Self, Error>;
+
+    fn accepts_locator() -> bool {
+        false
+    }
+}
+
+pub(crate) fn check_locator<T: FromSql>(column: &Column) -> Result<(), Error> {
+    if column.is_locator && !T::accepts_locator() {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            format!(
+                "column {} was fetched as a LOB locator; decode it as Lob and read it with the connection",
+                column.name
+            ),
+        )
+        .with_connection_usable(true));
+    }
+    Ok(())
 }
 
 fn require<'a>(column: &Column, raw: Option<&'a [u8]>) -> Result<&'a [u8], Error> {
@@ -328,6 +389,10 @@ impl<T: FromSql> FromSql for Option<T> {
             None => Ok(None),
             Some(_) => T::from_sql(column, raw).map(Some),
         }
+    }
+
+    fn accepts_locator() -> bool {
+        T::accepts_locator()
     }
 }
 
@@ -725,6 +790,7 @@ mod tests {
             scale: 0,
             max_size: 0,
             is_nullable: true,
+            is_locator: false,
         }
     }
 

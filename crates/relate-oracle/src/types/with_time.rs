@@ -54,16 +54,16 @@ impl FromSql for OffsetDateTime {
             return Err(super::mismatch(column, "OffsetDateTime"));
         }
         let value = decode(column, raw)?;
-        let utc = primitive(column, &value)?.assume_utc();
+        let local = primitive(column, &value)?;
         match value.time_zone {
             Some(TimeZone::Offset(minutes)) => {
                 let offset = UtcOffset::from_whole_seconds(i32::from(minutes) * SECONDS_PER_MINUTE)
                     .map_err(|_| {
                         Error::decode(format!("column {} has an invalid offset", column.name))
                     })?;
-                Ok(utc.to_offset(offset))
+                Ok(local.assume_offset(offset))
             }
-            _ => Ok(utc),
+            _ => Ok(local.assume_utc()),
         }
     }
 }
@@ -76,9 +76,14 @@ impl ToSql for PrimitiveDateTime {
 
 impl ToSql for OffsetDateTime {
     fn to_sql(&self, context: &EncodeContext) -> Result<BindValue, Error> {
-        let utc = self.to_offset(UtcOffset::UTC);
-        let minutes = (self.offset().whole_seconds() / SECONDS_PER_MINUTE) as i16;
-        timestamp_from_primitive(&PrimitiveDateTime::new(utc.date(), utc.time()))
+        let seconds = self.offset().whole_seconds();
+        if seconds % SECONDS_PER_MINUTE != 0 {
+            return Err(Error::encode(format!(
+                "offset of {seconds} seconds is not a whole number of minutes, which Oracle cannot store"
+            )));
+        }
+        let minutes = (seconds / SECONDS_PER_MINUTE) as i16;
+        timestamp_from_primitive(&PrimitiveDateTime::new(self.date(), self.time()))
             .with_offset_minutes(minutes)
             .to_sql(context)
     }

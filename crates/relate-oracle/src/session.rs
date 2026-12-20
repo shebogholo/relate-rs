@@ -163,6 +163,7 @@ fn connect_error(target: &Address, error: Error) -> Error {
 }
 
 async fn open_stream(config: &Config, address: &Address) -> Result<Stream, Error> {
+    config.check_transport(address)?;
     let tcp = relate_common::stream::connect_tcp(&address.host, address.port, true)
         .await
         .map_err(|error| {
@@ -268,6 +269,9 @@ impl Connection {
             is_in_transaction: false,
             needs_rollback: false,
             in_flight_cursor: None,
+            is_lob_locator_mode: false,
+            unconfirmed_closes: Vec::new(),
+            abandon_outcome: crate::connection::AbandonOutcome::Unknown,
             in_flight: None,
             pending: BytesMut::new(),
             is_resetting: false,
@@ -330,6 +334,7 @@ impl Connection {
             .await?;
         self.check_auth_error(&outcome)?;
         let phase_one = auth_handler(handler)?;
+        config.check_verifier(&self.address.host, phase_one.verifier_type)?;
         let verifier = generate_verifier(
             config.password.expose().as_bytes(),
             &phase_one.session_data,
@@ -344,6 +349,11 @@ impl Connection {
             client_version: CLIENT_VERSION,
             alter_session: &alter_session,
             edition: config.edition.as_deref(),
+            connection_class: config
+                .connection_class
+                .as_deref()
+                .filter(|_| config.is_drcp()),
+            purity: config.effective_purity(false).wire_value(),
         };
         let body = auth_phase_two(&self.caps, &mut self.sequence, &identity, &phase);
         let (outcome, handler) = self

@@ -11,7 +11,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 bytes = "1.12"
 relate-postgres = { path = "../crates/relate-postgres", default-features = false }
-relate-oracle = { path = "../crates/relate-oracle", default-features = false }
+relate-oracle = { path = "../crates/relate-oracle", default-features = false, features = ["serde-json"] }
 
 [workspace]
 

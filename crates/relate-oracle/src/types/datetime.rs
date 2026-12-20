@@ -76,10 +76,41 @@ impl Timestamp {
         }
     }
 
+    pub fn to_iso_string(&self) -> String {
+        let mut text = format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        );
+        if self.nanosecond > 0 {
+            text.push_str(format!(".{:09}", self.nanosecond).trim_end_matches('0'));
+        }
+        match self.time_zone {
+            Some(TimeZone::Offset(minutes)) => {
+                let sign = if minutes < 0 { '-' } else { '+' };
+                text.push_str(&format!(
+                    "{sign}{:02}:{:02}",
+                    minutes.unsigned_abs() / 60,
+                    minutes.unsigned_abs() % 60
+                ));
+            }
+            Some(TimeZone::Region(_)) => text.push('Z'),
+            None => {}
+        }
+        text
+    }
+
+    pub fn to_utc(&self) -> Result<Timestamp, Error> {
+        match self.offset_minutes() {
+            Some(minutes) => Ok(shift_minutes(self, -i64::from(minutes))?.with_offset_minutes(0)),
+            None => Ok(*self),
+        }
+    }
+
     fn validate(&self) -> Result<(), Error> {
         let is_valid = (MIN_YEAR..=MAX_YEAR).contains(&self.year)
             && (1..=12).contains(&self.month)
-            && (1..=31).contains(&self.day)
+            && self.day >= 1
+            && self.day <= days_in_month(self.year, self.month)
             && self.hour < 24
             && self.minute < 60
             && self.second < 60
@@ -114,7 +145,7 @@ impl fmt::Display for Timestamp {
                     minutes.unsigned_abs() % 60
                 )
             }
-            Some(TimeZone::Region(id)) => write!(f, " region {id}"),
+            Some(TimeZone::Region(id)) => write!(f, " UTC (region {id})"),
             None => Ok(()),
         }
     }
@@ -154,7 +185,10 @@ pub fn decode_timestamp(raw: &[u8]) -> Result<Timestamp, Error> {
             "server sent an invalid date value {timestamp}"
         )));
     }
-    Ok(timestamp)
+    match timestamp.offset_minutes() {
+        Some(minutes) if minutes != 0 => shift_minutes(&timestamp, i64::from(minutes)),
+        _ => Ok(timestamp),
+    }
 }
 
 fn decode_time_zone(raw: &[u8]) -> Option<TimeZone> {
@@ -170,6 +204,74 @@ fn decode_time_zone(raw: &[u8]) -> Option<TimeZone> {
     let hours = i16::from(hour_byte) - TZ_HOUR_OFFSET;
     let minutes = i16::from(minute_byte) - TZ_MINUTE_OFFSET;
     Some(TimeZone::Offset(hours * 60 + minutes))
+}
+
+const MINUTES_PER_DAY: i64 = 24 * 60;
+const DAYS_PER_ERA: i64 = 146_097;
+const YEARS_PER_ERA: i64 = 400;
+
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(YEARS_PER_ERA);
+    let year_of_era = year - era * YEARS_PER_ERA;
+    let month_index = (month + 9) % 12;
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * DAYS_PER_ERA + day_of_era - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(DAYS_PER_ERA);
+    let day_of_era = days - era * DAYS_PER_ERA;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * YEARS_PER_ERA + i64::from(month <= 2);
+    (year, month, day)
+}
+
+fn shift_minutes(value: &Timestamp, minutes: i64) -> Result<Timestamp, Error> {
+    let day = days_from_civil(
+        i64::from(value.year),
+        i64::from(value.month),
+        i64::from(value.day),
+    );
+    let minute_of_day = i64::from(value.hour) * 60 + i64::from(value.minute) + minutes;
+    let day = day + minute_of_day.div_euclid(MINUTES_PER_DAY);
+    let minute_of_day = minute_of_day.rem_euclid(MINUTES_PER_DAY);
+    let (year, month, day) = civil_from_days(day);
+    let year = i32::try_from(year).map_err(|_| Error::decode("timestamp year is out of range"))?;
+    Ok(Timestamp {
+        year,
+        month: month as u8,
+        day: day as u8,
+        hour: (minute_of_day / 60) as u8,
+        minute: (minute_of_day % 60) as u8,
+        second: value.second,
+        nanosecond: value.nanosecond,
+        time_zone: value.time_zone,
+    })
 }
 
 fn be_u32(raw: &[u8], offset: usize) -> u32 {
@@ -198,8 +300,12 @@ fn date_bytes(value: &Timestamp) -> [u8; DATE_LEN] {
 
 pub fn encode_timestamp(value: &Timestamp) -> Result<Vec<u8>, Error> {
     value.validate()?;
-    let mut out = date_bytes(value).to_vec();
-    out.extend_from_slice(&value.nanosecond.to_be_bytes());
+    let wire = match value.offset_minutes() {
+        Some(minutes) if minutes != 0 => shift_minutes(value, -i64::from(minutes))?,
+        _ => *value,
+    };
+    let mut out = date_bytes(&wire).to_vec();
+    out.extend_from_slice(&wire.nanosecond.to_be_bytes());
     if let Some(minutes) = value.offset_minutes() {
         out.push((minutes / 60 + TZ_HOUR_OFFSET) as u8);
         out.push((minutes % 60 + TZ_MINUTE_OFFSET) as u8);
@@ -284,6 +390,53 @@ pub fn encode_interval_ym(value: &Interval) -> Result<Vec<u8>, Error> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn should_shiftAcrossYearBoundary_when_convertingToUtc() {
+        let local = Timestamp::new(2024, 1, 1, 0, 15, 30, 7).with_offset_minutes(330);
+
+        let utc = local.to_utc().unwrap();
+
+        assert_eq!(
+            utc,
+            Timestamp::new(2023, 12, 31, 18, 45, 30, 7).with_offset_minutes(0)
+        );
+    }
+
+    #[test]
+    fn should_keepLocalFields_when_roundTrippingThroughWire() {
+        for minutes in [-720, -330, 0, 345, 840] {
+            let local =
+                Timestamp::new(2024, 2, 29, 23, 59, 59, 999_999_999).with_offset_minutes(minutes);
+
+            let decoded = decode_timestamp(&encode_timestamp(&local).unwrap()).unwrap();
+
+            assert_eq!(decoded, local, "{minutes}");
+        }
+    }
+
+    #[test]
+    fn should_writeUtcFields_when_offsetIsNonZero() {
+        let local = Timestamp::new(2024, 3, 1, 1, 0, 0, 0).with_offset_minutes(840);
+
+        let wire = encode_timestamp(&local).unwrap();
+
+        assert_eq!(&wire[2..5], &[2, 29, 12]);
+    }
+
+    #[test]
+    fn should_refuseDate_when_dayExceedsMonthLength() {
+        assert!(encode_timestamp(&Timestamp::new(2023, 2, 29, 0, 0, 0, 0)).is_err());
+        assert!(encode_timestamp(&Timestamp::new(2024, 4, 31, 0, 0, 0, 0)).is_err());
+        assert!(encode_timestamp(&Timestamp::new(2024, 2, 29, 0, 0, 0, 0)).is_ok());
+    }
+
+    #[test]
+    fn should_printLocalTimeAndOffset_when_displayed() {
+        let local = Timestamp::new(2024, 5, 6, 7, 8, 9, 0).with_offset_minutes(-330);
+
+        assert_eq!(local.to_string(), "2024-05-06 07:08:09.000000000 -05:30");
+    }
+
     use super::*;
 
     #[test]

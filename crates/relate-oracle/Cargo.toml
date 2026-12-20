@@ -42,6 +42,7 @@ socket2 = { version = "0.6", optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+relate-pool.workspace = true
 rustls = { workspace = true, features = ["ring"] }
 tokio-rustls = { workspace = true }
 rustls-pki-types = { workspace = true }

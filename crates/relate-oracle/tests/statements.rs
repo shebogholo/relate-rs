@@ -261,17 +261,21 @@ async fn should_returnEmptyAndOptional_when_noRows() {
 }
 
 #[tokio::test]
-async fn should_refuseReturningInto_when_notYetSupported() {
+async fn should_reportServerError_when_returningIntoTargetsMissingTable() {
     let Some(mut conn) = common::connect().await else {
         return;
     };
 
     let error = conn
-        .execute("insert into t values (1) returning id into :1", &[&1])
+        .execute(
+            "insert into no_such_table_relate values (1) returning id into :1",
+            &[&relate_oracle::Out::number()],
+        )
         .await
         .unwrap_err();
 
-    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert_eq!(error.code(), Some("ORA-00942"));
+    assert!(error.is_connection_usable());
     assert_eq!(
         conn.query("select 1 from dual", &[]).await.unwrap().len(),
         1

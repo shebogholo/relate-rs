@@ -75,7 +75,8 @@ impl FromSql for DateTime<Utc> {
     fn from_sql(column: &Column, raw: Option<&[u8]>) -> Result<Self, Error> {
         match column.oracle_type {
             OracleType::TimestampTz => {
-                Ok(Utc.from_utc_datetime(&naive(column, &decode(column, raw)?)?))
+                let utc = decode(column, raw)?.to_utc()?;
+                Ok(Utc.from_utc_datetime(&naive(column, &utc)?))
             }
             _ => Err(mismatch(column, "DateTime<Utc>")),
         }
@@ -104,7 +105,15 @@ impl FromSql for DateTime<FixedOffset> {
                     column.name
                 ))
             })?;
-        Ok(offset.from_utc_datetime(&naive(column, &value)?))
+        offset
+            .from_local_datetime(&naive(column, &value)?)
+            .single()
+            .ok_or_else(|| {
+                Error::decode(format!(
+                    "column {} holds an ambiguous local time",
+                    column.name
+                ))
+            })
     }
 }
 
@@ -130,8 +139,14 @@ impl ToSql for DateTime<Utc> {
 
 impl ToSql for DateTime<FixedOffset> {
     fn to_sql(&self, context: &EncodeContext) -> Result<BindValue, Error> {
-        let minutes = (self.offset().local_minus_utc() / SECONDS_PER_MINUTE) as i16;
-        timestamp_from_naive(&self.naive_utc())
+        let seconds = self.offset().local_minus_utc();
+        if seconds % SECONDS_PER_MINUTE != 0 {
+            return Err(Error::encode(format!(
+                "offset of {seconds} seconds is not a whole number of minutes, which Oracle cannot store"
+            )));
+        }
+        let minutes = (seconds / SECONDS_PER_MINUTE) as i16;
+        timestamp_from_naive(&self.naive_local())
             .with_offset_minutes(minutes)
             .to_sql(context)
     }
