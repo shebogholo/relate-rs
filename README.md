@@ -79,8 +79,8 @@ pipelining and multi-host failover.
 
 ## Oracle
 
-The Oracle driver supports TCP and TLS. CI tests it against Oracle Database 21c
-XE and 23ai Free. See [`relate-oracle`](https://github.com/shebogholo/relate-rs/blob/main/crates/relate-oracle/README.md)
+The Oracle driver supports TCP and TLS. CI tests it against Oracle Database
+23ai Free; earlier versions are expected to work but are not tested. See [`relate-oracle`](https://github.com/shebogholo/relate-rs/blob/main/crates/relate-oracle/README.md)
 for connection options, supported types and current limits. Native Network
 Encryption is not supported; use TLS.
 
@@ -133,8 +133,8 @@ Please report vulnerabilities using the process in [SECURITY.md](https://github.
 
 Version 0.2. Every change runs this suite in CI:
 
-- integration tests against real servers: PostgreSQL 14 to 19, Oracle 21c XE
-  and 23ai Free, plus Oracle TLS through a TLS terminator
+- integration tests against real servers: PostgreSQL 14 to 19 and Oracle
+  23ai Free, plus Oracle TLS through a TLS terminator
 - fault injection (connections cut mid-response, stalled servers, one byte
   at a time) and malicious-server tests for authentication
 - fuzzing of every protocol and value decoder

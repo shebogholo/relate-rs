@@ -32,8 +32,8 @@ let result: i64 = values.get(0)?;
 # }
 ```
 
-CI tests the driver against Oracle Database 21c XE and 23ai Free. Oracle 19c
-uses the same protocol paths but is not part of the public CI runs. TCPS (TLS)
+CI tests the driver against Oracle Database 23ai Free only. Oracle 19c and 21c
+use the same protocol paths and are expected to work, but are not tested. TCPS (TLS)
 is tested through a TLS terminator in front of the database: certificate and
 host name verification, queries, server errors and timeouts with breaks all run
 over TLS. A native Oracle TCPS listener with a wallet is not part of the

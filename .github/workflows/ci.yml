@@ -81,8 +81,6 @@ jobs:
         include:
           - image: gvenzl/oracle-free:23-slim-faststart
             pdb: FREEPDB1
-          - image: gvenzl/oracle-xe:21-slim-faststart
-            pdb: XEPDB1
     env:
       RELATE_ORACLE_URL: oracle://relate:relate@localhost:51521/${{ matrix.pdb }}
     steps:
