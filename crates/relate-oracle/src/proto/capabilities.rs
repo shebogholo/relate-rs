@@ -65,11 +65,11 @@ impl Capabilities {
     }
 
     pub fn adjust_for_server_compile_caps(&mut self, server_caps: &[u8]) {
-        if let Some(server_version) = server_caps.get(CCAP_FIELD_VERSION).copied() {
-            if server_version < self.ttc_field_version {
-                self.ttc_field_version = server_version;
-                self.compile_caps[CCAP_FIELD_VERSION] = server_version;
-            }
+        if let Some(server_version) = server_caps.get(CCAP_FIELD_VERSION).copied()
+            && server_version < self.ttc_field_version
+        {
+            self.ttc_field_version = server_version;
+            self.compile_caps[CCAP_FIELD_VERSION] = server_version;
         }
     }
 

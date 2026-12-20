@@ -27,7 +27,7 @@ Error handling and connection recovery are central to the design:
 
 | Crate | What it is |
 |---|---|
-| `relate-sql` (imported as `relate`) | The one dependency most users add |
+| `relate-rs` (imported as `relate`) | The one dependency most users add |
 | `relate-postgres` | PostgreSQL driver |
 | `relate-oracle` | Oracle driver (TNS/TTC thin protocol) |
 | `relate-pool` | Pool that follows each connection's recovery state |
@@ -37,7 +37,7 @@ Error handling and connection recovery are central to the design:
 
 ```toml
 [dependencies]
-relate-sql = { version = "0.1", features = ["postgres", "pool", "time"] }
+relate-rs = { version = "0.1", features = ["postgres", "pool", "time"] }
 ```
 
 ```rust,no_run

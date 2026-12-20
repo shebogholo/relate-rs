@@ -267,10 +267,10 @@ impl Connection {
             .map(|info| u32::from(info.cursor_id))
             .filter(|id| *id != 0);
         let expected = self.in_flight_cursor.take().filter(|id| *id != 0);
-        if let Some(orphan) = orphan {
-            if expected != Some(orphan) {
-                self.cursors_to_close.push(orphan);
-            }
+        if let Some(orphan) = orphan
+            && expected != Some(orphan)
+        {
+            self.cursors_to_close.push(orphan);
         }
         Ok(())
     }

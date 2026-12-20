@@ -36,7 +36,7 @@ fn decode_timestamp(
 }
 
 fn exact_micros(timestamp: NaiveDateTime, rust_type: &str) -> Result<i64, Error> {
-    if timestamp.nanosecond() % NANOS_PER_MICRO != 0 {
+    if !timestamp.nanosecond().is_multiple_of(NANOS_PER_MICRO) {
         return Err(Error::encode(format!(
             "{rust_type} has sub-microsecond precision, which PostgreSQL would lose; round it to microseconds first"
         )));
@@ -128,7 +128,7 @@ impl ToSql for NaiveTime {
         if ty != Type::TIME {
             return Err(encode_mismatch("NaiveTime", ty));
         }
-        if self.nanosecond() % NANOS_PER_MICRO != 0 {
+        if !self.nanosecond().is_multiple_of(NANOS_PER_MICRO) {
             return Err(Error::encode(
                 "NaiveTime has sub-microsecond precision, which PostgreSQL would lose",
             ));

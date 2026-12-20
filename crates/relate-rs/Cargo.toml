@@ -1,5 +1,5 @@
 [package]
-name = "relate-sql"
+name = "relate-rs"
 description = "Async Rust drivers for PostgreSQL and Oracle without native client libraries"
 version.workspace = true
 edition.workspace = true

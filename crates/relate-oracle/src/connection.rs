@@ -337,10 +337,10 @@ impl Connection {
             db.operation.name = operation,
             db.query.text = tracing::field::Empty,
         );
-        if self.config.log_statements {
-            if let Some(sql) = sql {
-                span.record("db.query.text", sql);
-            }
+        if self.config.log_statements
+            && let Some(sql) = sql
+        {
+            span.record("db.query.text", sql);
         }
         span
     }

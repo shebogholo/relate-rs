@@ -757,7 +757,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "relate-sql"
+name = "relate-rs"
 version = "0.1.0"
 dependencies = [
  "relate-common",

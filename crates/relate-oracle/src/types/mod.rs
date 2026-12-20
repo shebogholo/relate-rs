@@ -303,14 +303,12 @@ pub(crate) fn decode_text(column: &Column, raw: &[u8]) -> Result<String, Error> 
 }
 
 fn decode_utf16(raw: &[u8]) -> Option<String> {
-    if raw.len() % 2 != 0 {
+    let (pairs, rest) = raw.as_chunks::<2>();
+    if !rest.is_empty() {
         return None;
     }
-    let units: Option<Vec<u16>> = raw
-        .chunks_exact(2)
-        .map(|pair| <[u8; 2]>::try_from(pair).ok().map(u16::from_be_bytes))
-        .collect();
-    String::from_utf16(&units?).ok()
+    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_be_bytes(*pair)).collect();
+    String::from_utf16(&units).ok()
 }
 
 fn decode_decimal(column: &Column, raw: &[u8]) -> Result<Decimal, Error> {

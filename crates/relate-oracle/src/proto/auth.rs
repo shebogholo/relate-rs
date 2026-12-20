@@ -252,7 +252,7 @@ pub fn encrypt_cbc(key: &[u8], plain: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 pub fn decrypt_cbc(key: &[u8], encrypted: &[u8]) -> Result<Vec<u8>, Error> {
-    if encrypted.is_empty() || encrypted.len() % BLOCK_SIZE != 0 {
+    if encrypted.is_empty() || !encrypted.len().is_multiple_of(BLOCK_SIZE) {
         return Err(auth_protocol(
             "encrypted value is not a whole number of AES blocks",
         ));
@@ -317,7 +317,7 @@ fn numeric_value(data: &HashMap<String, String>, key: &str) -> Result<u32, Error
 }
 
 pub fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len())

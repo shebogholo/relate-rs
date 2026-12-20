@@ -11,7 +11,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  PORTABLE_FEATURES: relate-sql/postgres,relate-sql/oracle,relate-sql/pool,relate-sql/tls,relate-sql/native-roots,relate-sql/chrono,relate-sql/time,relate-sql/uuid,relate-sql/rust-decimal,relate-sql/serde-json,relate-sql/md5
+  PORTABLE_FEATURES: relate-rs/postgres,relate-rs/oracle,relate-rs/pool,relate-rs/tls,relate-rs/native-roots,relate-rs/chrono,relate-rs/time,relate-rs/uuid,relate-rs/rust-decimal,relate-rs/serde-json,relate-rs/md5
 
 jobs:
   lint:
@@ -102,9 +102,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
-      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
 
   semver:
     if: github.event_name == 'pull_request'

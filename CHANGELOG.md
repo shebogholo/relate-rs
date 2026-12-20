@@ -17,4 +17,4 @@ This file records notable changes. It follows
 - `relate-pool`: pool with recovery on checkout, reset on checkin, health
   checks after idle time, lifetime with jitter, fair waiting and metrics hooks.
 - `relate-oracle`: Oracle thin driver.
-- `relate-sql`: facade crate imported as `relate`.
+- `relate-rs`: facade crate imported as `relate`.

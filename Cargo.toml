@@ -5,7 +5,7 @@ members = [
     "crates/relate-postgres",
     "crates/relate-oracle",
     "crates/relate-pool",
-    "crates/relate-sql",
+    "crates/relate-rs",
 ]
 
 [workspace.package]

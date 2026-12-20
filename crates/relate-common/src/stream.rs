@@ -17,10 +17,13 @@ pub enum Stream {
 impl Stream {
     pub fn is_tls(&self) -> bool {
         #[cfg(feature = "tls")]
-        if matches!(self, Self::Tls(_)) {
-            return true;
+        {
+            matches!(self, Self::Tls(_))
         }
-        false
+        #[cfg(not(feature = "tls"))]
+        {
+            false
+        }
     }
 
     #[cfg(feature = "tls")]
@@ -32,13 +35,6 @@ impl Stream {
                 .peer_certificates()
                 .and_then(|chain| chain.first())
                 .map(|cert| cert.as_ref().to_vec()),
-            _ => None,
-        }
-    }
-
-    pub fn into_tcp(self) -> Option<TcpStream> {
-        match self {
-            Self::Tcp(tcp) => Some(tcp),
             _ => None,
         }
     }
