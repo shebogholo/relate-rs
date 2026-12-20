@@ -98,7 +98,9 @@ impl<C: PoolableConnection> Drop for PooledConnection<C> {
             return;
         }
         match idle.connection.state() {
-            ConnectionState::Ready if !idle.connection.is_in_transaction() => {
+            ConnectionState::Ready
+                if !idle.connection.is_in_transaction() && !inner.options.is_reset_on_checkin =>
+            {
                 idle.idle_since = Instant::now();
                 inner.return_idle(idle);
             }

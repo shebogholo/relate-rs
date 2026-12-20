@@ -22,6 +22,22 @@ impl Connection {
         sql: &str,
         params: Params<'_>,
     ) -> Result<RowStream<'_>, Error> {
+        let limit = self.config.statement_timeout;
+        let (columns, fetch_size) =
+            crate::call::timed!(self, limit, self.start_stream(sql, params))?;
+        Ok(RowStream {
+            columns,
+            connection: self,
+            fetch_size,
+            is_done: false,
+        })
+    }
+
+    async fn start_stream(
+        &mut self,
+        sql: &str,
+        params: Params<'_>,
+    ) -> Result<(Arc<[Column]>, i32), Error> {
         self.prepare_for_call().await?;
         let statement = self.prepare_cached(sql).await?;
         self.encode_bind(UNNAMED, &statement, params)?;
@@ -32,12 +48,7 @@ impl Connection {
         frontend::execute(&mut self.write_buf, UNNAMED, fetch_size)?;
         frontend::flush(&mut self.write_buf);
         self.flush().await?;
-        Ok(RowStream {
-            columns: statement.shared_columns(),
-            connection: self,
-            fetch_size,
-            is_done: false,
-        })
+        Ok((statement.shared_columns(), fetch_size))
     }
 }
 
@@ -47,6 +58,11 @@ impl RowStream<'_> {
     }
 
     pub async fn try_next(&mut self) -> Result<Option<Row>, Error> {
+        let limit = self.connection.config.statement_timeout;
+        crate::call::timed!(self.connection, limit, self.try_next_untimed())
+    }
+
+    async fn try_next_untimed(&mut self) -> Result<Option<Row>, Error> {
         if self.is_done {
             return Ok(None);
         }

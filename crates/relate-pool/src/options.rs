@@ -26,6 +26,7 @@ pub(crate) struct PoolOptions {
     pub(crate) recovery_timeout: Duration,
     pub(crate) maintenance_interval: Duration,
     pub(crate) metrics: Option<Arc<dyn PoolMetrics>>,
+    pub(crate) is_reset_on_checkin: bool,
 }
 
 impl fmt::Debug for PoolOptions {
@@ -69,6 +70,7 @@ impl<C: PoolableConnection> PoolBuilder<C> {
                 recovery_timeout: DEFAULT_RECOVERY_TIMEOUT,
                 maintenance_interval: DEFAULT_MAINTENANCE_INTERVAL,
                 metrics: None,
+                is_reset_on_checkin: true,
             },
         }
     }
@@ -110,6 +112,11 @@ impl<C: PoolableConnection> PoolBuilder<C> {
 
     pub fn maintenance_interval(mut self, interval: Duration) -> Self {
         self.options.maintenance_interval = interval.max(Duration::from_millis(10));
+        self
+    }
+
+    pub fn reset_on_checkin(mut self, is_enabled: bool) -> Self {
+        self.options.is_reset_on_checkin = is_enabled;
         self
     }
 

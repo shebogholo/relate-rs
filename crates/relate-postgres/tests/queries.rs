@@ -613,3 +613,103 @@ async fn should_negotiateNewestProtocol_when_serverSupportsIt() {
     let expected = if version >= 180_000 { (3, 2) } else { (3, 0) };
     assert_eq!(conn.protocol_version(), expected);
 }
+
+#[tokio::test]
+async fn should_runEachStatement_when_pipelinedWithoutStatementCache() {
+    let Some(mut conn) = common::connect_with(common::config().statement_cache_size(0)).await
+    else {
+        return;
+    };
+    let table = common::unique_name("ledger");
+    conn.batch_execute(&format!(
+        "CREATE TEMP TABLE {table} (id int primary key, balance int)"
+    ))
+    .await
+    .unwrap();
+    conn.batch_execute(&format!("INSERT INTO {table} VALUES (1, 500), (2, 500)"))
+        .await
+        .unwrap();
+    let debit = format!("UPDATE {table} SET balance = balance - $1 WHERE id = $2");
+    let credit = format!("UPDATE {table} SET balance = balance + $1 WHERE id = $2");
+
+    conn.pipeline()
+        .add(&debit, &[&100i32, &1i32])
+        .add(&credit, &[&100i32, &2i32])
+        .await
+        .unwrap();
+    let rows = conn
+        .query(&format!("SELECT balance FROM {table} ORDER BY id"), &[])
+        .await
+        .unwrap();
+    let balances: Vec<i32> = rows.iter().map(|row| row.get(0).unwrap()).collect();
+
+    assert_eq!(balances, vec![400, 600]);
+}
+
+#[tokio::test]
+async fn should_closeTemporaryStatements_when_pipelineWithoutCacheFinishes() {
+    let Some(mut conn) = common::connect_with(common::config().statement_cache_size(0)).await
+    else {
+        return;
+    };
+
+    for _ in 0..3 {
+        conn.pipeline()
+            .add("SELECT 1", &[])
+            .add("SELECT 2", &[])
+            .await
+            .unwrap();
+    }
+    let open: i64 = conn
+        .query_one("SELECT count(*)::int8 FROM pg_prepared_statements", &[])
+        .await
+        .unwrap()
+        .get(0)
+        .unwrap();
+
+    assert_eq!(open, 0);
+}
+
+#[tokio::test]
+async fn should_keepNumericScale_when_decoding() {
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
+
+    let row = conn
+        .query_one(
+            "SELECT 10.50::numeric(10,2), $1::numeric",
+            &[&"7.000".parse::<Decimal>().unwrap()],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(row.get::<Decimal>(0).unwrap().to_string(), "10.50");
+    assert_eq!(row.get::<Decimal>(1).unwrap().to_string(), "7.000");
+}
+
+#[tokio::test]
+async fn should_closeConnection_when_clientEncodingChanged() {
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
+
+    let error = conn
+        .batch_execute("SET client_encoding = 'LATIN1'")
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.kind(), relate_postgres::ErrorKind::Config);
+    assert_eq!(conn.state(), ConnectionState::Closed);
+}
+
+#[tokio::test]
+async fn should_hideCancelSecret_when_debugPrinted() {
+    let Some(conn) = common::connect().await else {
+        return;
+    };
+
+    let printed = format!("{:?}", conn.cancel_token().unwrap());
+
+    assert!(printed.contains("***"), "{printed}");
+}

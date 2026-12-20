@@ -89,15 +89,26 @@ Encryption is not supported; use TLS.
 | Situation | What happens | Connection afterwards |
 |---|---|---|
 | Server rejects a statement | `Err` with the native code; protocol recovery completed | `Ready` |
-| Call exceeds its timeout | Statement cancelled on the server, `ErrorKind::Timeout` | `Ready`, or `Closed` if recovery exceeds `recovery_timeout` |
+| Call exceeds its timeout | Cancel sent to the server, `ErrorKind::Timeout`. `is_outcome_unknown()` is true unless the server confirmed the cancel | `Ready`, or `Closed` if recovery exceeds `recovery_timeout` |
 | Caller drops the future | Nothing more is read | `NeedsRecovery`; recovered by the next call or the pool |
 | Transaction dropped without commit | Rollback queued | `NeedsRecovery`; rolled back before the next statement |
-| Network failure or protocol violation | `ErrorKind::ConnectionLost` / `Protocol` | `Closed` |
+| Network failure or protocol violation | `ErrorKind::ConnectionLost` / `Protocol`; `is_outcome_unknown()` is true if the request may have reached the server | `Closed` |
 | `COMMIT` of a failed transaction | `Err`: nothing was committed | `Ready` |
 
-`Error::is_retryable()` is conservative: it is true only for serialization
+Before retrying a write, check `Error::is_outcome_unknown()`: when it is true,
+the statement (or `COMMIT`) may have taken effect. `Error::is_retryable()` is conservative: it is true only for serialization
 failures, deadlocks, and failures that happened before the request could reach
 the server.
+
+## Pooled sessions
+
+`relate-pool` resets every connection when it is returned (`reset_on_checkin`,
+on by default), so one borrower's session state never reaches the next. On
+PostgreSQL the default reset (`SessionReset::Standard`) closes cursors, resets
+the session user and every setting, stops listening, releases advisory locks
+and drops temporary tables, but keeps prepared statements.
+`SessionReset::DiscardAll` runs `DISCARD ALL`; `SessionReset::None` only rolls
+back an open transaction.
 
 ## Security
 

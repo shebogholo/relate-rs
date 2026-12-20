@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use relate_common::{DatabaseError, Error};
+use relate_common::{DatabaseError, Error, ErrorKind};
 
 use crate::connection::{Connection, unexpected};
 use crate::proto::backend::Message;
@@ -31,6 +31,13 @@ impl Connection {
             }
             Message::CopyOutResponse if !expect_in => return Ok(()),
             Message::ErrorResponse(error) => Some(error),
+            Message::CopyBothResponse => {
+                let error = Error::new(
+                    ErrorKind::Unsupported,
+                    "server started a COPY BOTH (replication) stream, which relate does not support; the connection was closed",
+                );
+                return Err(self.fail(error));
+            }
             Message::CopyInResponse => {
                 frontend::copy_fail(&mut self.write_buf, "expected COPY TO STDOUT")?;
                 self.flush().await?;
@@ -52,12 +59,14 @@ impl Connection {
     }
 
     pub async fn copy_in(&mut self, sql: &str) -> Result<CopyIn<'_>, Error> {
-        self.start_copy(sql, true).await?;
+        let limit = self.config.statement_timeout;
+        crate::call::timed!(self, limit, self.start_copy(sql, true))?;
         Ok(CopyIn { connection: self })
     }
 
     pub async fn copy_out(&mut self, sql: &str) -> Result<CopyOut<'_>, Error> {
-        self.start_copy(sql, false).await?;
+        let limit = self.config.statement_timeout;
+        crate::call::timed!(self, limit, self.start_copy(sql, false))?;
         Ok(CopyOut {
             connection: self,
             is_done: false,
@@ -67,11 +76,21 @@ impl Connection {
 
 impl CopyIn<'_> {
     pub async fn send(&mut self, data: &[u8]) -> Result<(), Error> {
+        let limit = self.connection.config.statement_timeout;
+        crate::call::timed!(self.connection, limit, self.send_untimed(data))
+    }
+
+    async fn send_untimed(&mut self, data: &[u8]) -> Result<(), Error> {
         frontend::copy_data(&mut self.connection.write_buf, data)?;
         self.connection.flush_if_large().await
     }
 
-    pub async fn finish(self) -> Result<u64, Error> {
+    pub async fn finish(mut self) -> Result<u64, Error> {
+        let limit = self.connection.config.statement_timeout;
+        crate::call::timed!(self.connection, limit, self.finish_untimed())
+    }
+
+    async fn finish_untimed(&mut self) -> Result<u64, Error> {
         frontend::copy_done(&mut self.connection.write_buf);
         self.connection.is_copy_in = false;
         self.connection.flush().await?;
@@ -91,7 +110,12 @@ impl CopyIn<'_> {
         }
     }
 
-    pub async fn abort(self, reason: &str) -> Result<(), Error> {
+    pub async fn abort(mut self, reason: &str) -> Result<(), Error> {
+        let limit = self.connection.config.statement_timeout;
+        crate::call::timed!(self.connection, limit, self.abort_untimed(reason))
+    }
+
+    async fn abort_untimed(&mut self, reason: &str) -> Result<(), Error> {
         frontend::copy_fail(&mut self.connection.write_buf, reason)?;
         self.connection.is_copy_in = false;
         self.connection.flush().await?;
@@ -105,6 +129,11 @@ impl CopyIn<'_> {
 
 impl CopyOut<'_> {
     pub async fn next(&mut self) -> Result<Option<Bytes>, Error> {
+        let limit = self.connection.config.statement_timeout;
+        crate::call::timed!(self.connection, limit, self.next_untimed())
+    }
+
+    async fn next_untimed(&mut self) -> Result<Option<Bytes>, Error> {
         if self.is_done {
             return Ok(None);
         }

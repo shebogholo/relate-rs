@@ -42,6 +42,19 @@ fn with_length(
     tag: Option<u8>,
     body: impl FnOnce(&mut BytesMut) -> Result<(), Error>,
 ) -> Result<(), Error> {
+    let mark = out.len();
+    let written = write_framed(out, tag, body);
+    if written.is_err() {
+        out.truncate(mark);
+    }
+    written
+}
+
+fn write_framed(
+    out: &mut BytesMut,
+    tag: Option<u8>,
+    body: impl FnOnce(&mut BytesMut) -> Result<(), Error>,
+) -> Result<(), Error> {
     if let Some(tag) = tag {
         out.put_u8(tag);
     }
@@ -273,6 +286,17 @@ mod tests {
         let mut out = BytesMut::new();
 
         assert!(query(&mut out, "SELECT '\0'").is_err());
+    }
+
+    #[test]
+    fn should_leaveBufferUnchanged_when_encodingFails() {
+        let mut out = BytesMut::new();
+        sync(&mut out);
+
+        let result = query(&mut out, "SELECT '\0'");
+
+        assert!(result.is_err());
+        assert_eq!(&out[..], &[b'S', 0, 0, 0, 4]);
     }
 
     #[test]

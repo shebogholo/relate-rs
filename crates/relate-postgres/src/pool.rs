@@ -1,6 +1,6 @@
 use relate_common::{ConnectionState, Error, PoolableConnection};
 
-use crate::config::Config;
+use crate::config::{Config, SessionReset};
 use crate::connection::Connection;
 
 impl PoolableConnection for Connection {
@@ -31,8 +31,12 @@ impl PoolableConnection for Connection {
         if Connection::is_in_transaction(self) {
             self.simple_exchange(crate::transaction::ROLLBACK).await?;
         }
-        if self.config.discard_on_reset {
-            self.simple_exchange("DISCARD ALL").await?;
+        let mode = self.config.session_reset;
+        if let Some(sql) = mode.sql() {
+            self.simple_exchange(sql).await?;
+            self.notifications.clear();
+        }
+        if mode == SessionReset::DiscardAll {
             self.statements.clear_forgotten();
         }
         Ok(())

@@ -12,7 +12,10 @@ use tokio::io::AsyncWriteExt;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::{ChannelBinding, Config, Host};
-use crate::connection::{BackendKey, Connection, Endpoint, database_error, unexpected};
+use crate::connection::{
+    BackendKey, Connection, Endpoint, REQUIRED_ENCODING, STARTUP_MESSAGE_LIMIT, database_error,
+    unexpected,
+};
 use crate::proto::backend::{Authentication, Message, TransactionStatus};
 use crate::proto::frontend;
 use crate::proto::scram::{self, ScramClient};
@@ -25,7 +28,6 @@ const SSL_REFUSED: u8 = b'N';
 #[cfg(feature = "tls")]
 const ALPN_POSTGRESQL: &[u8] = b"postgresql";
 const SUPPORTED_MINOR_VERSIONS: [i32; 2] = [0, 2];
-const REQUIRED_ENCODING: &str = "UTF8";
 const SECRET_MESSAGE_OVERHEAD: usize = 64;
 const PROTOCOL_MINOR_MASK: i32 = 0xFFFF;
 const REQUESTED_MINOR_VERSION: i32 = frontend::PROTOCOL_3_2 & PROTOCOL_MINOR_MASK;
@@ -77,7 +79,12 @@ async fn connect_one(config: Arc<Config>, host: Host, port: u16) -> Result<Conne
         read_buf: BytesMut::with_capacity(8 * 1024),
         write_buf: BytesMut::with_capacity(8 * 1024),
         statements: StatementCache::new(config.statement_cache_size),
-        endpoint: Endpoint { host, port, is_tls },
+        endpoint: Endpoint {
+            is_peer_verified: is_tls && is_verifying_mode(&config, &host),
+            host,
+            port,
+            is_tls,
+        },
         config,
         backend_key: None,
         parameters: HashMap::new(),
@@ -92,9 +99,24 @@ async fn connect_one(config: Arc<Config>, host: Host, port: u16) -> Result<Conne
         notifications: VecDeque::new(),
         notice_handler: None,
         protocol_minor: REQUESTED_MINOR_VERSION,
+        message_limit: STARTUP_MESSAGE_LIMIT,
+        was_cancel_confirmed: false,
     };
     connection.startup().await?;
     Ok(connection)
+}
+
+#[cfg(feature = "tls")]
+fn is_verifying_mode(config: &Config, host: &Host) -> bool {
+    match host {
+        Host::Tcp(name) => config.tls.effective_mode(name) != TlsMode::Insecure,
+        Host::Unix(_) => false,
+    }
+}
+
+#[cfg(not(feature = "tls"))]
+fn is_verifying_mode(_config: &Config, _host: &Host) -> bool {
+    false
 }
 
 fn connect_error(host: &Host, port: u16, error: std::io::Error) -> Error {
@@ -221,19 +243,31 @@ impl Connection {
         self.authenticate().await?;
         self.pending_syncs = 1;
         self.read_session_start().await?;
-        self.check_session()
+        self.check_session()?;
+        self.message_limit = self.config.max_message_len;
+        Ok(())
     }
 
     async fn authenticate(&mut self) -> Result<(), Error> {
         let mut scram: Option<ScramClient> = None;
+        let mut is_server_verified = false;
         loop {
             match self.read_message().await? {
-                Message::Authentication(Authentication::Ok) => return Ok(()),
-                Message::Authentication(Authentication::Cleartext) => self.send_cleartext().await?,
+                Message::Authentication(Authentication::Ok) => {
+                    return self.accept_authentication(scram.as_ref(), is_server_verified);
+                }
+                Message::Authentication(Authentication::Cleartext) => {
+                    self.refuse_unless_password_allowed("a cleartext password")?;
+                    self.send_cleartext().await?
+                }
                 Message::Authentication(Authentication::Md5 { salt }) => {
+                    self.refuse_when_binding_required("MD5 password authentication")?;
                     self.send_md5(salt).await?
                 }
                 Message::Authentication(Authentication::Sasl { mechanisms }) => {
+                    if scram.is_some() {
+                        return Err(Error::protocol("server started SASL authentication twice"));
+                    }
                     scram = Some(self.start_scram(&mechanisms).await?);
                 }
                 Message::Authentication(Authentication::SaslContinue(data)) => {
@@ -251,6 +285,7 @@ impl Connection {
                         .as_ref()
                         .ok_or_else(|| Error::protocol("SASL final without SASL start"))?;
                     client.verify_server_final(&data)?;
+                    is_server_verified = true;
                 }
                 Message::Authentication(Authentication::Unsupported(code)) => {
                     return Err(Error::new(
@@ -272,6 +307,52 @@ impl Connection {
                 other => return Err(unexpected(&other)),
             }
         }
+    }
+
+    fn accept_authentication(
+        &self,
+        scram: Option<&ScramClient>,
+        is_server_verified: bool,
+    ) -> Result<(), Error> {
+        if scram.is_some() && !is_server_verified {
+            return Err(Error::new(
+                ErrorKind::Authentication,
+                "server ended SCRAM authentication without proving it knows the password; refusing the connection",
+            ));
+        }
+        let is_bound = scram.is_some_and(ScramClient::is_channel_bound);
+        if self.config.channel_binding == ChannelBinding::Require
+            && !(is_bound && is_server_verified)
+        {
+            return Err(Error::new(
+                ErrorKind::Authentication,
+                "channel binding is required, but the server accepted the connection without SCRAM-SHA-256-PLUS",
+            ));
+        }
+        Ok(())
+    }
+
+    fn refuse_when_binding_required(&self, method: &str) -> Result<(), Error> {
+        if self.config.channel_binding == ChannelBinding::Require {
+            return Err(Error::new(
+                ErrorKind::Authentication,
+                format!("server asked for {method}, but channel binding is required"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn refuse_unless_password_allowed(&self, method: &str) -> Result<(), Error> {
+        self.refuse_when_binding_required(method)?;
+        if self.endpoint.is_peer_verified || self.config.allow_cleartext_over_plain {
+            return Ok(());
+        }
+        Err(Error::new(
+            ErrorKind::Authentication,
+            format!(
+                "server asked for {method} over a connection whose server identity is not verified; use verified TLS or allow_cleartext_over_plain"
+            ),
+        ))
     }
 
     fn accept_protocol_version(
@@ -306,12 +387,6 @@ impl Connection {
     }
 
     async fn send_cleartext(&mut self) -> Result<(), Error> {
-        if !self.endpoint.is_tls && !self.config.allow_cleartext_over_plain {
-            return Err(Error::new(
-                ErrorKind::Authentication,
-                "server asked for a cleartext password over an unencrypted connection; enable TLS or allow_cleartext_over_plain",
-            ));
-        }
         let config = self.config.clone();
         let password = config
             .password

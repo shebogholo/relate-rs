@@ -107,6 +107,10 @@ impl StatementCache {
         }
     }
 
+    pub(crate) fn close_later(&mut self, name: String) {
+        self.evicted.push(name);
+    }
+
     pub(crate) fn clear_forgotten(&mut self) {
         self.entries.clear();
         self.evicted.clear();

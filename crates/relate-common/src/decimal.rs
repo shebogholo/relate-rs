@@ -6,11 +6,30 @@ use crate::error::{Error, ErrorKind};
 
 const MAX_EXPONENT_MAGNITUDE: i64 = 1_000_000;
 
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Default)]
 pub struct Decimal {
     is_negative: bool,
     digits: Vec<u8>,
     exponent: i32,
+    display_scale: u32,
+}
+
+impl PartialEq for Decimal {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_negative == other.is_negative
+            && self.digits == other.digits
+            && self.exponent == other.exponent
+    }
+}
+
+impl Eq for Decimal {}
+
+impl std::hash::Hash for Decimal {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.is_negative.hash(state);
+        self.digits.hash(state);
+        self.exponent.hash(state);
+    }
 }
 
 impl Decimal {
@@ -19,6 +38,7 @@ impl Decimal {
             is_negative: false,
             digits: Vec::new(),
             exponent: 0,
+            display_scale: 0,
         }
     }
 
@@ -51,6 +71,7 @@ impl Decimal {
             is_negative,
             digits,
             exponent: exponent as i32,
+            display_scale: 0,
         })
     }
 
@@ -71,11 +92,32 @@ impl Decimal {
     }
 
     pub fn scale(&self) -> u32 {
+        self.display_scale.max(self.natural_scale())
+    }
+
+    fn natural_scale(&self) -> u32 {
         if self.exponent < 0 {
             self.exponent.unsigned_abs()
         } else {
             0
         }
+    }
+
+    pub fn with_scale(mut self, scale: u32) -> Result<Self, Error> {
+        if scale < self.natural_scale() {
+            return Err(Error::new(
+                ErrorKind::DataError,
+                format!("cannot show {self} with {scale} decimal places without rounding"),
+            ));
+        }
+        if scale > MAX_EXPONENT_MAGNITUDE as u32 {
+            return Err(Error::new(
+                ErrorKind::DataError,
+                "decimal scale out of range",
+            ));
+        }
+        self.display_scale = scale;
+        Ok(self)
     }
 
     pub fn is_integer(&self) -> bool {
@@ -128,7 +170,9 @@ impl fmt::Debug for Decimal {
 impl fmt::Display for Decimal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_zero() {
-            return f.write_str("0");
+            let mut text = String::from("0");
+            pad_to_scale(&mut text, self.scale());
+            return f.pad(&text);
         }
         let mut text = String::with_capacity(self.digits.len() + 8);
         if self.is_negative {
@@ -156,8 +200,21 @@ impl fmt::Display for Decimal {
                 }
             }
         }
+        pad_to_scale(&mut text, self.scale());
         f.pad(&text)
     }
+}
+
+fn pad_to_scale(text: &mut String, scale: u32) {
+    let shown = text.find('.').map_or(0, |dot| text.len() - dot - 1);
+    let missing = (scale as usize).saturating_sub(shown);
+    if missing == 0 {
+        return;
+    }
+    if shown == 0 {
+        text.push('.');
+    }
+    text.extend(std::iter::repeat_n('0', missing));
 }
 
 impl FromStr for Decimal {
@@ -203,7 +260,14 @@ impl FromStr for Decimal {
         if exponent.abs() > MAX_EXPONENT_MAGNITUDE * 2 {
             return Err(invalid());
         }
-        Self::normalized(is_negative, digits, exponent)
+        let scale = if exponent < 0 {
+            exponent.unsigned_abs()
+        } else {
+            0
+        };
+        let parsed = Self::normalized(is_negative, digits, exponent)?;
+        let scale = u32::try_from(scale).map_err(|_| invalid())?;
+        parsed.with_scale(scale)
     }
 }
 
@@ -318,14 +382,15 @@ mod tests {
 
         assert_eq!(value.digits(), &[1, 2, 3, 4, 5]);
         assert_eq!(value.exponent(), -2);
-        assert_eq!(value.to_string(), "-123.45");
+        assert_eq!(value.to_string(), "-123.4500");
+        assert_eq!(value.scale(), 4);
     }
 
     #[test]
     fn should_formatWithoutExponent_when_displayed() {
         assert_eq!(dec("1e10").to_string(), "10000000000");
         assert_eq!(dec("1.5E-3").to_string(), "0.0015");
-        assert_eq!(dec("0.000").to_string(), "0");
+        assert_eq!(dec("0.000").to_string(), "0.000");
         assert_eq!(dec("+42").to_string(), "42");
     }
 
@@ -362,6 +427,31 @@ mod tests {
         );
         assert!(i128::try_from(&dec("-170141183460469231731687303715884105729")).is_err());
         assert!(u128::try_from(&dec("340282366920938463463374607431768211456")).is_err());
+    }
+
+    #[test]
+    fn should_keepScale_when_parsedWithTrailingZeros() {
+        let amount = dec("10.50");
+
+        assert_eq!(amount.to_string(), "10.50");
+        assert_eq!(amount.scale(), 2);
+        assert_eq!(amount, dec("10.5"));
+        assert_eq!(dec("0.00").to_string(), "0.00");
+        assert_eq!(dec("-3.000").to_string(), "-3.000");
+    }
+
+    #[test]
+    fn should_refuseScale_when_roundingWouldBeNeeded() {
+        assert!(dec("1.25").with_scale(1).is_err());
+        assert_eq!(dec("7").with_scale(2).unwrap().to_string(), "7.00");
+    }
+
+    #[test]
+    fn should_hashEqually_when_onlyScaleDiffers() {
+        use std::collections::HashSet;
+        let set: HashSet<Decimal> = [dec("1.5"), dec("1.50")].into_iter().collect();
+
+        assert_eq!(set.len(), 1);
     }
 
     #[test]

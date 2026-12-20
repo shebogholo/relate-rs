@@ -106,6 +106,7 @@ async fn should_cancelOnServerAndStayUsable_when_callTimesOut() {
         .unwrap_err();
 
     assert_eq!(error.kind(), ErrorKind::Timeout);
+    assert!(!error.is_outcome_unknown(), "{error:?}");
     assert!(error.is_connection_usable());
     assert!(
         started.elapsed() < Duration::from_secs(3),

@@ -41,7 +41,8 @@ with `Config::new().host(..).user(..)`.
 | `sslnegotiation` | `postgres` | `direct` for direct TLS (PostgreSQL 17+) |
 | `channel_binding` | `prefer` | `disable`, `prefer`, `require` |
 | `connect_timeout` | 10 s | Per host, in seconds |
-| `statement_timeout` | none | Default call timeout, in milliseconds |
+| `statement_timeout` | none | Timeout for every operation (queries, `batch_execute`, `prepare`, transactions, COPY, each stream fetch), in milliseconds |
+| `session_reset` | `standard` | What the pool's reset clears: `none`, `standard` or `discard_all` |
 | `recovery_timeout` | 5000 | Recovery deadline, in milliseconds |
 | `statement_cache_size` | 100 | Prepared statements kept per connection; 0 disables |
 | `fetch_size` | 1000 | Rows per round trip in `query_stream` |
@@ -50,6 +51,12 @@ with `Config::new().host(..).user(..)`.
 
 Unlike libpq, `require` verifies the certificate too. Only `insecure` skips
 verification.
+
+Authentication rules: SCRAM must end with the server proving it knows the
+password, or the connection is refused. With `channel_binding=require`, only a
+completed SCRAM-SHA-256-PLUS exchange is accepted. A cleartext password is sent
+only over TLS with a verified server, unless `allow_cleartext_over_plain` is
+set.
 
 ## Types
 
@@ -86,6 +93,13 @@ with nanoseconds is rejected instead of being truncated to microseconds.
 | `copy_out` / `CopyOut::next` | `Err`; `Ready` | n/a | Remaining data drained on next use | As above |
 | `next_notification` | n/a | Wrap in `tokio::time::timeout`; safe | Safe | As above |
 | `CancelToken::cancel` | Statement fails with `QueryCanceled` | Bounded by `recovery_timeout` | Safe | n/a |
+
+A timeout reports `is_outcome_unknown() == false` only when recovery saw the
+server confirm the cancel (SQLSTATE 57014); otherwise the statement may have
+completed, and a write must not be retried blindly.
+
+The connection is closed, with an error, if the session's `client_encoding`
+changes away from UTF8 (for example after `SET client_encoding`).
 
 Recovery after a dropped future sends a CancelRequest first, so a long
 statement does not hold up the next call. If recovery does not finish within

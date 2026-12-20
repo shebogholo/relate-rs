@@ -137,7 +137,6 @@ pub fn decode(buf: &mut BytesMut, max_message_len: usize) -> Result<Option<Messa
     }
     let total = HEADER_LEN + body_len;
     if buf.len() < total {
-        buf.reserve(total - buf.len());
         return Ok(None);
     }
     let mut frame = buf.split_to(total);

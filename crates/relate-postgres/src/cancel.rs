@@ -8,11 +8,21 @@ use crate::config::Config;
 use crate::connection::{BackendKey, Connection, Endpoint};
 use crate::proto::frontend;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CancelToken {
     config: Arc<Config>,
     endpoint: Endpoint,
     key: BackendKey,
+}
+
+impl std::fmt::Debug for CancelToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CancelToken")
+            .field("endpoint", &self.endpoint)
+            .field("process_id", &self.key.process_id)
+            .field("secret_key", &"***")
+            .finish()
+    }
 }
 
 impl CancelToken {

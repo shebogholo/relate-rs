@@ -46,15 +46,8 @@ impl Connection {
     }
 
     async fn begin_with(&mut self, sql: &str) -> Result<Transaction<'_>, Error> {
-        self.prepare_for_call().await?;
-        if self.is_in_transaction() {
-            return Err(Error::new(
-                ErrorKind::Other,
-                "a transaction is already open on this connection; use Transaction::begin for a savepoint",
-            )
-            .with_connection_usable(true));
-        }
-        self.simple_exchange(sql).await?;
+        let limit = self.config.statement_timeout;
+        crate::call::timed!(self, limit, self.open_transaction(sql))?;
         Ok(Transaction {
             connection: self,
             savepoint: None,
@@ -64,14 +57,27 @@ impl Connection {
     }
 }
 
+impl Connection {
+    async fn open_transaction(&mut self, sql: &str) -> Result<(), Error> {
+        self.prepare_for_call().await?;
+        if self.is_in_transaction() {
+            return Err(Error::new(
+                ErrorKind::Other,
+                "a transaction is already open on this connection; use Transaction::begin for a savepoint",
+            )
+            .with_connection_usable(true));
+        }
+        self.simple_exchange(sql).await.map(|_| ())
+    }
+}
+
 impl Transaction<'_> {
     pub async fn begin(&mut self) -> Result<Transaction<'_>, Error> {
         let depth = self.depth + 1;
         let name = format!("relate_sp{depth}");
-        self.connection.prepare_for_call().await?;
-        self.connection
-            .simple_exchange(&format!("SAVEPOINT {name}"))
-            .await?;
+        let sql = format!("SAVEPOINT {name}");
+        let limit = self.connection.config.statement_timeout;
+        crate::call::timed!(self.connection, limit, self.connection.run_simple(&sql))?;
         Ok(Transaction {
             connection: &mut *self.connection,
             savepoint: Some(name),
@@ -86,8 +92,7 @@ impl Transaction<'_> {
             Some(name) => format!("RELEASE SAVEPOINT {name}"),
             None => COMMIT.to_owned(),
         };
-        self.connection.prepare_for_call().await?;
-        let tags = self.connection.simple_exchange(&sql).await?;
+        let tags = self.run_finishing(&sql).await?;
         if self.savepoint.is_none() && tags.iter().any(|tag| tag == ROLLBACK) {
             return Err(Error::new(
                 ErrorKind::Other,
@@ -101,8 +106,16 @@ impl Transaction<'_> {
     pub async fn rollback(mut self) -> Result<(), Error> {
         self.is_finished = true;
         let sql = rollback_sql(self.savepoint.as_deref());
-        self.connection.prepare_for_call().await?;
-        self.connection.simple_exchange(&sql).await.map(|_| ())
+        self.run_finishing(&sql).await.map(|_| ())
+    }
+
+    async fn run_finishing(&mut self, sql: &str) -> Result<Vec<String>, Error> {
+        let limit = self.connection.config.statement_timeout;
+        let result = crate::call::timed!(self.connection, limit, self.connection.run_simple(sql));
+        if result.is_err() && !self.connection.is_closed() && self.connection.is_in_transaction() {
+            self.connection.pending_rollback = Some(rollback_sql(self.savepoint.as_deref()));
+        }
+        result
     }
 
     pub fn depth(&self) -> u32 {

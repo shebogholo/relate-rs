@@ -135,3 +135,48 @@ async fn should_failConnect_when_serverUnreachableWithinTimeout() {
     assert!(error.is_retryable());
     assert!(started.elapsed() < Duration::from_secs(3));
 }
+
+async fn stalled_with_timeout(proxy: &Proxy) -> Option<Connection> {
+    if std::env::var("RELATE_POSTGRES_URL").is_ok() {
+        return None;
+    }
+    let config: Config = format!("postgres://relate:relate@127.0.0.1:{}/relate?sslmode=disable", proxy.port)
+        .parse()
+        .unwrap();
+    common::connect_with(
+        config
+            .statement_timeout(Some(Duration::from_millis(300)))
+            .recovery_timeout(Duration::from_millis(500)),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn should_timeOutCommit_when_serverStallsDuringCommit() {
+    let proxy = Proxy::start(TARGET).await;
+    let Some(mut conn) = stalled_with_timeout(&proxy).await else { return };
+    let mut tx = conn.begin().await.unwrap();
+    tx.execute("SELECT 1", &[]).await.unwrap();
+    proxy.stall();
+    let started = Instant::now();
+
+    let error = tx.commit().await.unwrap_err();
+
+    assert_eq!(error.kind(), ErrorKind::Timeout, "{error:?}");
+    assert!(error.is_outcome_unknown(), "{error:?}");
+    assert!(started.elapsed() < Duration::from_secs(3), "took {:?}", started.elapsed());
+}
+
+#[tokio::test]
+async fn should_timeOutBatch_when_serverStalls() {
+    let proxy = Proxy::start(TARGET).await;
+    let Some(mut conn) = stalled_with_timeout(&proxy).await else { return };
+    proxy.stall();
+    let started = Instant::now();
+
+    let error = conn.batch_execute("SELECT 1").await.unwrap_err();
+
+    assert_eq!(error.kind(), ErrorKind::Timeout, "{error:?}");
+    assert!(error.is_outcome_unknown());
+    assert!(started.elapsed() < Duration::from_secs(3));
+}

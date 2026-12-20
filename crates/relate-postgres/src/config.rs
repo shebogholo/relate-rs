@@ -11,7 +11,7 @@ const DEFAULT_PORT: u16 = 5432;
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_RECOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_STATEMENT_CACHE_SIZE: usize = 100;
-const DEFAULT_MAX_MESSAGE_LEN: usize = 1 << 30;
+const DEFAULT_MAX_MESSAGE_LEN: usize = 256 * 1024 * 1024;
 const DEFAULT_FETCH_SIZE: u32 = 1_000;
 const DEFAULT_MAX_QUEUED_NOTIFICATIONS: usize = 10_000;
 
@@ -29,6 +29,26 @@ impl fmt::Display for Host {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionReset {
+    None,
+    Standard,
+    DiscardAll,
+}
+
+impl SessionReset {
+    pub(crate) fn sql(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Standard => Some(STANDARD_RESET_SQL),
+            Self::DiscardAll => Some("DISCARD ALL"),
+        }
+    }
+}
+
+const STANDARD_RESET_SQL: &str = "CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *; \
+     SELECT pg_advisory_unlock_all(); DISCARD PLANS; DISCARD TEMP; DISCARD SEQUENCES";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelBinding {
@@ -60,7 +80,7 @@ pub struct Config {
     pub(crate) max_queued_notifications: usize,
     pub(crate) log_statements: bool,
     pub(crate) keepalive: bool,
-    pub(crate) discard_on_reset: bool,
+    pub(crate) session_reset: SessionReset,
 }
 
 impl Default for Config {
@@ -93,7 +113,7 @@ impl Config {
             max_queued_notifications: DEFAULT_MAX_QUEUED_NOTIFICATIONS,
             log_statements: false,
             keepalive: true,
-            discard_on_reset: false,
+            session_reset: SessionReset::Standard,
         }
     }
 
@@ -209,8 +229,8 @@ impl Config {
         self
     }
 
-    pub fn discard_on_reset(mut self, is_enabled: bool) -> Self {
-        self.discard_on_reset = is_enabled;
+    pub fn session_reset(mut self, reset: SessionReset) -> Self {
+        self.session_reset = reset;
         self
     }
 
@@ -411,6 +431,18 @@ fn apply_parameter(config: &mut Config, key: &str, value: &str) -> Result<(), Er
             };
         }
         "sslnegotiation" => config.direct_tls = value == "direct",
+        "session_reset" => {
+            config.session_reset = match value {
+                "none" => SessionReset::None,
+                "standard" => SessionReset::Standard,
+                "discard_all" => SessionReset::DiscardAll,
+                _ => {
+                    return Err(Error::config(format!(
+                        "unknown session_reset {value:?}: use none, standard or discard_all"
+                    )));
+                }
+            };
+        }
         #[cfg(feature = "tls")]
         "sslmode" => config.tls.mode = Some(TlsMode::parse(value)?),
         #[cfg(feature = "tls")]

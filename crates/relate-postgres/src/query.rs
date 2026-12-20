@@ -23,6 +23,11 @@ pub(crate) struct Outcome {
 
 impl Connection {
     pub async fn prepare(&mut self, sql: &str) -> Result<Arc<Statement>, Error> {
+        let limit = self.config.statement_timeout;
+        crate::call::timed!(self, limit, self.prepare_untimed(sql))
+    }
+
+    async fn prepare_untimed(&mut self, sql: &str) -> Result<Arc<Statement>, Error> {
         self.prepare_for_call().await?;
         self.prepare_cached(sql).await
     }
@@ -43,7 +48,11 @@ impl Connection {
         Ok(statement)
     }
 
-    async fn parse_and_describe(&mut self, name: &str, sql: &str) -> Result<Statement, Error> {
+    pub(crate) async fn parse_and_describe(
+        &mut self,
+        name: &str,
+        sql: &str,
+    ) -> Result<Statement, Error> {
         self.begin_exchange();
         frontend::parse(&mut self.write_buf, name, sql, &[])?;
         frontend::describe(&mut self.write_buf, frontend::TARGET_STATEMENT, name)?;
@@ -196,13 +205,18 @@ impl Connection {
     }
 
     pub async fn batch_execute(&mut self, sql: &str) -> Result<(), Error> {
-        self.prepare_for_call().await?;
-        self.simple_exchange(sql).await.map(|_| ())
+        let limit = self.config.statement_timeout;
+        crate::call::timed!(self, limit, self.run_simple(sql)).map(|_| ())
     }
 
     pub async fn ping(&mut self) -> Result<(), Error> {
+        let limit = self.config.statement_timeout;
+        crate::call::timed!(self, limit, self.run_simple("")).map(|_| ())
+    }
+
+    pub(crate) async fn run_simple(&mut self, sql: &str) -> Result<Vec<String>, Error> {
         self.prepare_for_call().await?;
-        self.simple_exchange("").await.map(|_| ())
+        self.simple_exchange(sql).await
     }
 }
 

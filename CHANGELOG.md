@@ -6,6 +6,33 @@ This file records notable changes. It follows
 
 ## [Unreleased]
 
+### Fixed
+
+- PostgreSQL pipelines with the statement cache disabled ran every item with
+  the last item's SQL. Each item now gets its own statement.
+- PostgreSQL SCRAM accepted `AuthenticationOk` without the server's proof, and
+  `channel_binding=require` could be bypassed. Both are now refused, and a
+  cleartext password is sent only to a verified TLS server.
+- Pooled connections kept session state (role, settings, advisory locks,
+  `LISTEN`, temporary tables) between borrowers. The pool now resets every
+  connection on checkin.
+- `statement_timeout` now covers every PostgreSQL operation, including
+  `COMMIT`, COPY and stream fetches.
+- A malicious server can no longer force a large allocation before
+  authentication; the default message limit is 256 MiB.
+- A failed encode no longer leaves a partial message in the write buffer.
+- `Decimal` keeps its scale (`10.50` stays `10.50`).
+- The PostgreSQL cancel key is no longer shown by `Debug`.
+
+### Added
+
+- `Error::is_outcome_unknown()`.
+- `SessionReset` and `PoolBuilder::reset_on_checkin`.
+
+### Changed
+
+- Changing `client_encoding` away from UTF8 closes the connection.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

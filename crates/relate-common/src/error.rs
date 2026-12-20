@@ -131,6 +131,7 @@ struct Inner {
     source: Option<Source>,
     is_connection_usable: bool,
     may_have_reached_server: bool,
+    is_outcome_unknown: bool,
 }
 
 pub struct Error(Box<Inner>);
@@ -144,6 +145,7 @@ impl Error {
             source: None,
             is_connection_usable: false,
             may_have_reached_server: true,
+            is_outcome_unknown: false,
         }))
     }
 
@@ -193,6 +195,11 @@ impl Error {
         self
     }
 
+    pub fn with_outcome_unknown(mut self, is_unknown: bool) -> Self {
+        self.0.is_outcome_unknown = is_unknown;
+        self
+    }
+
     pub fn with_context(mut self, context: impl fmt::Display) -> Self {
         self.0.message = if self.0.message.is_empty() {
             context.to_string()
@@ -224,6 +231,11 @@ impl Error {
 
     pub fn may_have_reached_server(&self) -> bool {
         self.0.may_have_reached_server
+    }
+
+    pub fn is_outcome_unknown(&self) -> bool {
+        self.0.is_outcome_unknown
+            || (self.0.kind == ErrorKind::ConnectionLost && self.0.may_have_reached_server)
     }
 
     pub fn is_retryable(&self) -> bool {
@@ -309,6 +321,18 @@ mod tests {
         let error = Error::new(ErrorKind::ConnectionLost, "lost").with_reached_server(false);
 
         assert!(error.is_retryable());
+    }
+
+    #[test]
+    fn should_reportUnknownOutcome_when_connectionLostAfterSend() {
+        let lost = Error::new(ErrorKind::ConnectionLost, "lost");
+        let before_send = Error::new(ErrorKind::ConnectionLost, "lost").with_reached_server(false);
+        let timeout = Error::new(ErrorKind::Timeout, "slow").with_outcome_unknown(true);
+
+        assert!(lost.is_outcome_unknown());
+        assert!(!before_send.is_outcome_unknown());
+        assert!(timeout.is_outcome_unknown());
+        assert!(!Error::new(ErrorKind::Timeout, "slow").is_outcome_unknown());
     }
 
     #[test]

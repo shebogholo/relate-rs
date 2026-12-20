@@ -1,4 +1,5 @@
 use std::future::IntoFuture;
+use std::sync::Arc;
 use std::time::Duration;
 
 use relate_common::{DatabaseError, Error};
@@ -9,6 +10,7 @@ use crate::proto::backend::Message;
 use crate::proto::frontend;
 use crate::query::{ALL_ROWS, Params, UNNAMED, affected_rows};
 use crate::row::Row;
+use crate::statement::Statement;
 
 #[derive(Debug, Default)]
 pub struct QueryResult {
@@ -78,10 +80,7 @@ async fn run_pipeline(
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let mut statements = Vec::with_capacity(items.len());
-    for (sql, _) in items {
-        statements.push(connection.prepare_cached(sql).await?);
-    }
+    let statements = prepare_items(connection, items).await?;
     let mark = connection.write_buf.len();
     for (index, (statement, (_, params))) in statements.iter().zip(items).enumerate() {
         let encoded = connection
@@ -102,9 +101,28 @@ async fn run_pipeline(
     result
 }
 
+async fn prepare_items(
+    connection: &mut Connection,
+    items: &[(&str, Params<'_>)],
+) -> Result<Vec<Arc<Statement>>, Error> {
+    let mut statements = Vec::with_capacity(items.len());
+    for (sql, _) in items {
+        let statement = if connection.statements.is_enabled() {
+            connection.prepare_cached(sql).await?
+        } else {
+            let name = connection.next_statement_name();
+            let prepared = connection.parse_and_describe(&name, sql).await;
+            connection.statements.close_later(name);
+            Arc::new(prepared?)
+        };
+        statements.push(statement);
+    }
+    Ok(statements)
+}
+
 async fn collect_pipeline(
     connection: &mut Connection,
-    statements: &[std::sync::Arc<crate::statement::Statement>],
+    statements: &[Arc<Statement>],
 ) -> Result<Vec<QueryResult>, Error> {
     let mut results: Vec<QueryResult> = Vec::with_capacity(statements.len());
     let mut current = QueryResult::default();

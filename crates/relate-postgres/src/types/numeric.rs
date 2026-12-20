@@ -18,7 +18,7 @@ pub(crate) fn decode_numeric(value: &SqlValue<'_>, raw: &[u8]) -> Result<Decimal
     let group_count = reader.u16_be()?;
     let weight = i64::from(reader.i16_be()?);
     let sign = reader.u16_be()?;
-    let _display_scale = reader.u16_be()?;
+    let display_scale = reader.u16_be()?;
     let is_negative = match sign {
         SIGN_POSITIVE => false,
         SIGN_NEGATIVE => true,
@@ -48,6 +48,7 @@ pub(crate) fn decode_numeric(value: &SqlValue<'_>, raw: &[u8]) -> Result<Decimal
     let exponent =
         i32::try_from(exponent).map_err(|_| value.invalid("numeric exponent is out of range"))?;
     Decimal::from_parts(is_negative, digits, exponent)
+        .and_then(|decimal| decimal.with_scale(u32::from(display_scale)))
         .map_err(|error| value.invalid(error.message()))
 }
 

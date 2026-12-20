@@ -111,3 +111,30 @@ async fn should_serveManyTasks_when_sharedAcrossTasks() {
     assert_eq!(total, (0..40).map(|n| n * 2).sum::<i32>());
     assert!(pool.status().size <= 4);
 }
+
+#[tokio::test]
+async fn should_clearSessionState_when_connectionReturnedToPool() {
+    let Some(pool) = pool(1).await else { return };
+
+    {
+        let mut conn = pool.acquire().await.unwrap();
+        conn.batch_execute("SET application_name = 'tenant_a'; SELECT pg_advisory_lock(777); LISTEN tenant_channel")
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut conn = pool.acquire().await.unwrap();
+    let row = conn
+        .query_one(
+            "SELECT current_setting('application_name'), \
+             (SELECT count(*)::int8 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()), \
+             (SELECT count(*)::int8 FROM pg_listening_channels())",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    assert_ne!(row.get::<String>(0).unwrap(), "tenant_a");
+    assert_eq!(row.get::<i64>(1).unwrap(), 0);
+    assert_eq!(row.get::<i64>(2).unwrap(), 0);
+}

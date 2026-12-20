@@ -76,6 +76,10 @@ impl ScramClient {
         }
     }
 
+    pub fn is_channel_bound(&self) -> bool {
+        matches!(self.binding, ChannelBinding::TlsServerEndPoint(_))
+    }
+
     pub fn client_first(&self) -> Vec<u8> {
         format!("{}{}", self.binding.gs2_header(), self.client_first_bare).into_bytes()
     }

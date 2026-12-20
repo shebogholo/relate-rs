@@ -15,13 +15,25 @@ use crate::statement::StatementCache;
 
 const READ_CHUNK: usize = 8 * 1024;
 const WRITE_FLUSH_THRESHOLD: usize = 64 * 1024;
+const MAX_PARAMETERS: usize = 1024;
+pub(crate) const STARTUP_MESSAGE_LIMIT: usize = 64 * 1024;
+pub(crate) const REQUIRED_ENCODING: &str = "UTF8";
 
 pub type NoticeHandler = Arc<dyn Fn(&DatabaseError) + Send + Sync>;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct BackendKey {
     pub(crate) process_id: i32,
     pub(crate) secret_key: Bytes,
+}
+
+impl fmt::Debug for BackendKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BackendKey")
+            .field("process_id", &self.process_id)
+            .field("secret_key", &"***")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +41,7 @@ pub(crate) struct Endpoint {
     pub(crate) host: Host,
     pub(crate) port: u16,
     pub(crate) is_tls: bool,
+    pub(crate) is_peer_verified: bool,
 }
 
 pub struct Connection {
@@ -51,6 +64,8 @@ pub struct Connection {
     pub(crate) notifications: VecDeque<Notification>,
     pub(crate) notice_handler: Option<NoticeHandler>,
     pub(crate) protocol_minor: i32,
+    pub(crate) message_limit: usize,
+    pub(crate) was_cancel_confirmed: bool,
 }
 
 impl fmt::Debug for Connection {
@@ -182,7 +197,7 @@ impl Connection {
 
     pub(crate) async fn read_message(&mut self) -> Result<Message, Error> {
         loop {
-            match backend::decode(&mut self.read_buf, self.config.max_message_len) {
+            match backend::decode(&mut self.read_buf, self.message_limit) {
                 Ok(Some(message)) => {
                     if let Some(message) = self.absorb_async(message)? {
                         return Ok(message);
@@ -213,7 +228,7 @@ impl Connection {
                 Ok(None)
             }
             Message::ParameterStatus { name, value } => {
-                self.parameters.insert(name, value);
+                self.accept_parameter(name, value)?;
                 Ok(None)
             }
             Message::Notification(notification) => {
@@ -236,6 +251,20 @@ impl Connection {
             }
             other => Ok(Some(other)),
         }
+    }
+
+    fn accept_parameter(&mut self, name: String, value: String) -> Result<(), Error> {
+        if let Some(reason) = unsupported_parameter_value(&name, &value) {
+            return Err(self.fail(Error::config(reason)));
+        }
+        if !self.parameters.contains_key(&name) && self.parameters.len() >= MAX_PARAMETERS {
+            let error = Error::protocol(format!(
+                "server sent more than {MAX_PARAMETERS} session parameters"
+            ));
+            return Err(self.fail(error));
+        }
+        self.parameters.insert(name, value);
+        Ok(())
     }
 
     fn deliver_notice(&self, notice: &DatabaseError) {
@@ -266,7 +295,7 @@ impl Connection {
                 return Ok(notification);
             }
             self.prepare_for_call().await?;
-            match backend::decode(&mut self.read_buf, self.config.max_message_len) {
+            match backend::decode(&mut self.read_buf, self.message_limit) {
                 Ok(Some(message)) => {
                     if let Some(other) = self.absorb_async(message)? {
                         return Err(self.fail(unexpected(&other)));
@@ -351,8 +380,11 @@ impl Connection {
         if may_cancel && self.pending_syncs > 0 {
             self.cancel_running().await;
         }
+        self.was_cancel_confirmed = false;
         while self.pending_syncs > 0 {
-            self.read_message().await?;
+            if let Message::ErrorResponse(error) = self.read_message().await? {
+                self.was_cancel_confirmed |= error.code == sqlstate::QUERY_CANCELED;
+            }
         }
         self.end_exchange();
         Ok(())
@@ -429,11 +461,20 @@ impl Connection {
 
     pub(crate) async fn timed_out(&mut self, limit: Duration) -> Error {
         tracing::debug!(target: "relate::postgres", timeout = ?limit, "call timed out; cancelling on the server");
-        let base = Error::new(
-            ErrorKind::Timeout,
-            format!("call did not finish within {limit:?}; it was cancelled on the server"),
-        );
-        match self.recover().await {
+        let recovered = self.recover().await;
+        let is_cancel_confirmed = recovered.is_ok() && self.was_cancel_confirmed;
+        let message = if is_cancel_confirmed {
+            format!(
+                "call did not finish within {limit:?}; the server confirmed it was cancelled, so it had no effect"
+            )
+        } else {
+            format!(
+                "call did not finish within {limit:?}; a cancel was sent, but the statement may have completed first, so its outcome is unknown"
+            )
+        };
+        let base =
+            Error::new(ErrorKind::Timeout, message).with_outcome_unknown(!is_cancel_confirmed);
+        match recovered {
             Ok(()) => base.with_connection_usable(true),
             Err(recovery) => base
                 .with_connection_usable(false)
@@ -468,6 +509,19 @@ impl Connection {
         })
         .await;
         self.is_closed = true;
+    }
+}
+
+fn unsupported_parameter_value(name: &str, value: &str) -> Option<String> {
+    match (name, value) {
+        ("client_encoding", REQUIRED_ENCODING) | ("integer_datetimes", "on") => None,
+        ("client_encoding", other) => Some(format!(
+            "client_encoding changed to {other:?}; relate requires UTF8, so the connection was closed"
+        )),
+        ("integer_datetimes", other) => Some(format!(
+            "integer_datetimes is {other:?}; relate requires integer timestamps, so the connection was closed"
+        )),
+        _ => None,
     }
 }
 

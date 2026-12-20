@@ -118,6 +118,11 @@ fn pool(max_size: usize) -> (Pool<Fake>, Arc<Counters>) {
     (pool, counters)
 }
 
+async fn give_back(conn: relate_pool::PooledConnection<Fake>) {
+    drop(conn);
+    settle().await;
+}
+
 async fn settle() {
     for _ in 0..10 {
         tokio::task::yield_now().await;
@@ -128,8 +133,12 @@ async fn settle() {
 async fn should_reuseConnection_when_returnedReady() {
     let (pool, counters) = pool(2);
 
-    let first = pool.acquire().await.unwrap().id;
-    let second = pool.acquire().await.unwrap().id;
+    let first_conn = pool.acquire().await.unwrap();
+    let first = first_conn.id;
+    give_back(first_conn).await;
+    let second_conn = pool.acquire().await.unwrap();
+    let second = second_conn.id;
+    give_back(second_conn).await;
 
     assert_eq!(first, second);
     assert_eq!(counters.connects.load(Ordering::SeqCst), 1);
@@ -237,11 +246,11 @@ async fn should_pingOnlyAfterIdlePeriod_when_checkingOut() {
         .build()
         .unwrap();
 
-    drop(pool.acquire().await.unwrap());
-    drop(pool.acquire().await.unwrap());
+    give_back(pool.acquire().await.unwrap()).await;
+    give_back(pool.acquire().await.unwrap()).await;
     assert_eq!(counters.pings.load(Ordering::SeqCst), 0);
     tokio::time::advance(Duration::from_secs(31)).await;
-    drop(pool.acquire().await.unwrap());
+    give_back(pool.acquire().await.unwrap()).await;
 
     assert_eq!(counters.pings.load(Ordering::SeqCst), 1);
 }
@@ -256,7 +265,7 @@ async fn should_replaceConnection_when_maxLifetimeReached() {
         .build()
         .unwrap();
 
-    drop(pool.acquire().await.unwrap());
+    give_back(pool.acquire().await.unwrap()).await;
     tokio::time::advance(Duration::from_secs(61)).await;
     let next = pool.acquire().await.unwrap();
 
@@ -267,7 +276,7 @@ async fn should_replaceConnection_when_maxLifetimeReached() {
 #[tokio::test(start_paused = true)]
 async fn should_rejectAcquire_when_poolClosed() {
     let (pool, counters) = pool(2);
-    drop(pool.acquire().await.unwrap());
+    give_back(pool.acquire().await.unwrap()).await;
 
     pool.close().await;
     let error = pool.acquire().await.unwrap_err();
@@ -410,7 +419,7 @@ async fn should_restoreSize_when_acquireCancelledDuringConnect() {
 #[tokio::test(start_paused = true)]
 async fn should_closeCandidate_when_acquireCancelledDuringRecovery() {
     let (pool, counters) = pool(2);
-    drop(pool.acquire().await.unwrap());
+    give_back(pool.acquire().await.unwrap()).await;
     counters.degrade_idle.store(1, Ordering::SeqCst);
     counters.recover_delay_ms.store(500, Ordering::SeqCst);
 
@@ -431,7 +440,7 @@ async fn should_closeCandidate_when_acquireCancelledDuringPing() {
         .health_check_after(Duration::ZERO)
         .build()
         .unwrap();
-    drop(pool.acquire().await.unwrap());
+    give_back(pool.acquire().await.unwrap()).await;
     counters.ping_delay_ms.store(500, Ordering::SeqCst);
 
     let cancelled = tokio::time::timeout(Duration::from_millis(10), pool.acquire()).await;
@@ -466,4 +475,31 @@ async fn futures_join(pool: &Pool<Fake>, count: usize) -> Vec<relate_pool::Poole
         held.push(pool.acquire().await.unwrap());
     }
     held
+}
+
+#[tokio::test]
+async fn should_resetSession_when_cleanConnectionReturned() {
+    let (pool, counters) = pool(1);
+
+    give_back(pool.acquire().await.unwrap()).await;
+    give_back(pool.acquire().await.unwrap()).await;
+
+    assert_eq!(counters.resets.load(Ordering::SeqCst), 2);
+    assert_eq!(counters.connects.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn should_skipReset_when_resetOnCheckinDisabled() {
+    let config = FakeConfig::default();
+    let counters = config.counters.clone();
+    let pool = Pool::<Fake>::builder(config)
+        .reset_on_checkin(false)
+        .build()
+        .unwrap();
+
+    drop(pool.acquire().await.unwrap());
+    drop(pool.acquire().await.unwrap());
+
+    assert_eq!(counters.resets.load(Ordering::SeqCst), 0);
+    assert_eq!(counters.connects.load(Ordering::SeqCst), 1);
 }

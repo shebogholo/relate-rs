@@ -28,7 +28,7 @@ pub mod types;
 
 pub use call::Call;
 pub use cancel::CancelToken;
-pub use config::{ChannelBinding, Config, Host};
+pub use config::{ChannelBinding, Config, Host, SessionReset};
 pub use connection::{Connection, NoticeHandler};
 pub use copy::{CopyIn, CopyOut};
 pub use pipeline::{Pipeline, QueryResult};
