@@ -5,6 +5,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 certs="$root/target/test-certs"
 pg_version="${PG_VERSION:-17}"
 oracle_image="${ORACLE_IMAGE:-gvenzl/oracle-free:23-slim-faststart}"
+oracle_pdb="${ORACLE_PDB:-FREEPDB1}"
 
 wait_for() {
   local name="$1" pattern="$2" limit="${3:-180}"
@@ -51,14 +52,14 @@ up() {
 }
 
 prepare_oracle() {
-  docker exec -i relate-ora sqlplus -s / as sysdba <<'SQL'
+  docker exec -i relate-ora sqlplus -s / as sysdba <<SQL
 whenever sqlerror continue
 exec dbms_connection_pool.start_pool();
-alter session set container = FREEPDB1;
-grant select on v_$open_cursor to relate;
-grant select on v_$session to relate;
-grant select on v_$mystat to relate;
-grant select on v_$statname to relate;
+alter session set container = ${oracle_pdb};
+grant select on v_\$open_cursor to relate;
+grant select on v_\$session to relate;
+grant select on v_\$mystat to relate;
+grant select on v_\$statname to relate;
 exit
 SQL
 }

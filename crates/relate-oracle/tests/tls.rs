@@ -75,8 +75,15 @@ async fn start_tls_terminator() -> u16 {
     port
 }
 
+fn service_name() -> String {
+    std::env::var("RELATE_ORACLE_URL")
+        .ok()
+        .and_then(|url| url.rsplit('/').next().map(str::to_owned))
+        .unwrap_or_else(|| "FREEPDB1".to_owned())
+}
+
 fn tcps_config(port: u16, root: &str, mode: TlsMode) -> Config {
-    let config: Config = format!("relate/relate@tcps://localhost:{port}/FREEPDB1")
+    let config: Config = format!("relate/relate@tcps://localhost:{port}/{}", service_name())
         .parse()
         .unwrap();
     config.tls(TlsConfig {

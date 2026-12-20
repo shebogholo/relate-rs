@@ -78,12 +78,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ["gvenzl/oracle-free:23-slim-faststart", "gvenzl/oracle-xe:21-slim-faststart"]
+        include:
+          - image: gvenzl/oracle-free:23-slim-faststart
+            pdb: FREEPDB1
+          - image: gvenzl/oracle-xe:21-slim-faststart
+            pdb: XEPDB1
+    env:
+      RELATE_ORACLE_URL: oracle://relate:relate@localhost:51521/${{ matrix.pdb }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: ORACLE_IMAGE=${{ matrix.image }} scripts/test-databases.sh up
+      - run: ORACLE_IMAGE=${{ matrix.image }} ORACLE_PDB=${{ matrix.pdb }} scripts/test-databases.sh up
       - run: cargo test -p relate-oracle --all-features
       - run: cargo test -p relate-oracle --no-default-features
 
