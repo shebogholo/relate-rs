@@ -40,7 +40,7 @@ async fn one_round(pool: &Pool<Connection>, roll: u64, unexpected: &AtomicUsize)
             return;
         }
     };
-    let outcome = match roll % 6 {
+    let outcome = match roll % 9 {
         0 => conn
             .query("SELECT pg_sleep(0.05)", &[])
             .timeout(Duration::from_millis(10))
@@ -63,6 +63,9 @@ async fn one_round(pool: &Pool<Connection>, roll: u64, unexpected: &AtomicUsize)
             .query("SELECT g FROM generate_series(1, 2000) g", &[])
             .await
             .map(|rows| assert_eq!(rows.len(), 2000)),
+        5 => stream_partially(&mut conn).await,
+        6 => copy_rows(&mut conn).await,
+        7 => failing_pipeline(&mut conn).await,
         _ => conn
             .query_one("SELECT $1::int8", &[&(roll as i64 & 0xffff)])
             .await
@@ -74,6 +77,41 @@ async fn one_round(pool: &Pool<Connection>, roll: u64, unexpected: &AtomicUsize)
             eprintln!("unexpected error: {error:?}");
             unexpected.fetch_add(1, Ordering::SeqCst);
         }
+    }
+}
+
+async fn stream_partially(conn: &mut Connection) -> Result<(), relate_common::Error> {
+    let mut stream = conn
+        .query_stream("SELECT g FROM generate_series(1, 50000) g", &[])
+        .await?;
+    for _ in 0..3 {
+        stream.try_next().await?;
+    }
+    Ok(())
+}
+
+async fn copy_rows(conn: &mut Connection) -> Result<(), relate_common::Error> {
+    conn.batch_execute("CREATE TEMP TABLE IF NOT EXISTS soak_copy (id int)")
+        .await?;
+    let mut sink = conn.copy_in("COPY soak_copy FROM STDIN").await?;
+    for id in 0..50 {
+        sink.send(format!("{id}\n").as_bytes()).await?;
+    }
+    sink.finish().await?;
+    conn.batch_execute("TRUNCATE soak_copy").await
+}
+
+async fn failing_pipeline(conn: &mut Connection) -> Result<(), relate_common::Error> {
+    let outcome = conn
+        .pipeline()
+        .add("SELECT 1", &[])
+        .add("SELECT 1/0", &[])
+        .add("SELECT 2", &[])
+        .await;
+    match outcome {
+        Err(error) if error.kind() == ErrorKind::DataError => Ok(()),
+        Err(error) => Err(error),
+        Ok(_) => Ok(()),
     }
 }
 
