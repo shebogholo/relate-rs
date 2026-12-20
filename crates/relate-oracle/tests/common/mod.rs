@@ -1,0 +1,51 @@
+#![allow(dead_code, clippy::panic)]
+
+use relate_oracle::{Config, Connection};
+
+const DEFAULT_URL: &str = "oracle://relate:relate@localhost:51521/FREEPDB1";
+
+pub fn config() -> Config {
+    let url = std::env::var("RELATE_ORACLE_URL").unwrap_or_else(|_| DEFAULT_URL.to_owned());
+    url.parse()
+        .expect("RELATE_ORACLE_URL is a valid connection string")
+}
+
+pub async fn connect() -> Option<Connection> {
+    connect_with(config()).await
+}
+
+pub async fn connect_with(config: Config) -> Option<Connection> {
+    match Connection::connect(config).await {
+        Ok(connection) => Some(connection),
+        Err(error) if is_unreachable(&error) && std::env::var("RELATE_ALLOW_SKIP").is_ok() => {
+            eprintln!("skipping: Oracle test server is unreachable ({error})");
+            None
+        }
+        Err(error) => panic!(
+            "Oracle is required for integration tests (set RELATE_ALLOW_SKIP=1 to skip): {error:?}"
+        ),
+    }
+}
+
+fn is_unreachable(error: &relate_common::Error) -> bool {
+    use std::error::Error as _;
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            return matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+            );
+        }
+        source = cause.source();
+    }
+    false
+}
+
+pub fn unique_name(prefix: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.subsec_nanos())
+        .unwrap_or_default();
+    format!("{prefix}_{}_{nanos}", std::process::id())
+}

@@ -1,0 +1,51 @@
+[package]
+name = "relate-oracle"
+description = "Async Oracle Database driver written in Rust, no Oracle client libraries needed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = ["tls", "oob"]
+tls = ["relate-common/tls"]
+native-roots = ["relate-common/native-roots"]
+chrono = ["dep:chrono"]
+time = ["dep:time"]
+uuid = ["dep:uuid"]
+rust-decimal = ["dep:rust_decimal", "relate-common/rust-decimal"]
+serde-json = ["dep:serde_json"]
+oob = ["dep:socket2"]
+
+[dependencies]
+relate-common.workspace = true
+bytes.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time", "rt"] }
+sha1.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+pbkdf2.workspace = true
+aes.workspace = true
+cbc.workspace = true
+md-5.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+tracing.workspace = true
+chrono = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+rust_decimal = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+socket2 = { version = "0.6", optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+rustls = { workspace = true, features = ["ring"] }
+tokio-rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+
+[lints]
+workspace = true

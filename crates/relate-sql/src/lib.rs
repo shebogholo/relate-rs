@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-#![doc = include_str!("../README.md")]
+#![cfg_attr(all(feature = "postgres", feature = "pool"), doc = include_str!("../README.md"))]
 
 pub use relate_common::{
     ConnectionState, DatabaseError, Decimal, Error, ErrorKind, Interval, PoolableConnection,

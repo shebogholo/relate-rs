@@ -129,7 +129,11 @@ async fn should_applyConfiguredTimeout_when_noPerCallTimeoutGiven() {
     let error = conn.execute("SELECT pg_sleep(5)", &[]).await.unwrap_err();
 
     assert_eq!(error.kind(), ErrorKind::Timeout);
-    conn.query_one("SELECT 1", &[]).await.unwrap();
+    assert!(error.is_connection_usable());
+    conn.query_one("SELECT 1", &[])
+        .timeout(Duration::from_secs(30))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
