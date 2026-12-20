@@ -6,6 +6,8 @@ This file records notable changes. It follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-20
+
 ### Added
 
 - `relate-common`: error model with native codes and `ErrorKind`, connection
@@ -18,3 +20,11 @@ This file records notable changes. It follows
   checks after idle time, lifetime with jitter, fair waiting and metrics hooks.
 - `relate-oracle`: Oracle thin driver.
 - `relate-rs`: facade crate imported as `relate`.
+
+### Security
+
+- Minimum Rust version is 1.88, required by the fixes for RUSTSEC-2026-0009
+  (`time`) and RUSTSEC-2026-0385 (`ctutils`).
+
+[Unreleased]: https://github.com/shebogholo/relate-rs/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/shebogholo/relate-rs/releases/tag/v0.1.0
