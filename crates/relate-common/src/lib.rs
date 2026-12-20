@@ -1,5 +1,13 @@
 #![forbid(unsafe_code)]
-#![cfg_attr(test, allow(non_snake_case, clippy::unwrap_used, clippy::indexing_slicing, clippy::panic))]
+#![cfg_attr(
+    test,
+    allow(
+        non_snake_case,
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )
+)]
 #![doc = include_str!("../README.md")]
 
 mod base64;

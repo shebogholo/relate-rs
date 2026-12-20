@@ -171,8 +171,11 @@ impl Error {
     }
 
     pub fn connection_lost(source: std::io::Error) -> Self {
-        Self::new(ErrorKind::ConnectionLost, "connection to the database server was lost")
-            .with_source(source)
+        Self::new(
+            ErrorKind::ConnectionLost,
+            "connection to the database server was lost",
+        )
+        .with_source(source)
     }
 
     pub fn with_source(mut self, source: impl Into<Source>) -> Self {

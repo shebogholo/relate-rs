@@ -1,4 +1,9 @@
-#![allow(non_snake_case, clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+#![allow(
+    non_snake_case,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 mod common;
 
@@ -6,9 +11,14 @@ use relate_postgres::{ConnectionState, Decimal, Interval, Row};
 
 #[tokio::test]
 async fn should_runSimpleQuery_when_connected() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
 
-    let row = conn.query_one("SELECT 1::int4 AS one, 'x'::text AS letter", &[]).await.unwrap();
+    let row = conn
+        .query_one("SELECT 1::int4 AS one, 'x'::text AS letter", &[])
+        .await
+        .unwrap();
 
     assert_eq!(row.get::<i32>(0).unwrap(), 1);
     assert_eq!(row.get::<String>("letter").unwrap(), "x");
@@ -19,7 +29,9 @@ async fn should_runSimpleQuery_when_connected() {
 
 #[tokio::test]
 async fn should_roundTripIntegersExactly_when_bindingAndDecoding() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
 
     let row = conn
         .query_one(
@@ -38,9 +50,14 @@ async fn should_roundTripIntegersExactly_when_bindingAndDecoding() {
 
 #[tokio::test]
 async fn should_refuseEncode_when_valueDoesNotFitParameterType() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
 
-    let error = conn.query("SELECT $1::int2", &[&70_000i32]).await.unwrap_err();
+    let error = conn
+        .query("SELECT $1::int2", &[&70_000i32])
+        .await
+        .unwrap_err();
 
     assert_eq!(error.kind(), relate_postgres::ErrorKind::Encode);
     assert_eq!(conn.state(), ConnectionState::Ready);
@@ -49,7 +66,9 @@ async fn should_refuseEncode_when_valueDoesNotFitParameterType() {
 
 #[tokio::test]
 async fn should_keepNumericExact_when_valueHasManyDigits() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
     let cases = [
         "0",
         "-0.000001",
@@ -61,18 +80,30 @@ async fn should_keepNumericExact_when_valueHasManyDigits() {
 
     for text in cases {
         let value: Decimal = text.parse().unwrap();
-        let row = conn.query_one("SELECT $1::numeric, $2::text::numeric", &[&value, &text]).await.unwrap();
+        let row = conn
+            .query_one("SELECT $1::numeric, $2::text::numeric", &[&value, &text])
+            .await
+            .unwrap();
 
         assert_eq!(row.get::<Decimal>(0).unwrap(), value, "bound {text}");
-        assert_eq!(row.get::<Decimal>(1).unwrap(), value, "server-parsed {text}");
+        assert_eq!(
+            row.get::<Decimal>(1).unwrap(),
+            value,
+            "server-parsed {text}"
+        );
     }
 }
 
 #[tokio::test]
 async fn should_refuseLossyDecode_when_numericHasFraction() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
 
-    let row = conn.query_one("SELECT 1.5::numeric, 'NaN'::numeric, 42::numeric", &[]).await.unwrap();
+    let row = conn
+        .query_one("SELECT 1.5::numeric, 'NaN'::numeric, 42::numeric", &[])
+        .await
+        .unwrap();
 
     assert!(row.get::<i64>(0).is_err());
     assert!(row.get::<f64>(0).is_err());
@@ -82,7 +113,9 @@ async fn should_refuseLossyDecode_when_numericHasFraction() {
 
 #[tokio::test]
 async fn should_roundTripCommonTypes_when_bound() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
     let bytes: Vec<u8> = vec![0, 1, 2, 255];
     let interval = Interval::new(14, 3, 4_000_005_000);
 
@@ -111,15 +144,23 @@ async fn should_roundTripCommonTypes_when_bound() {
     assert_eq!(row.get::<Vec<u8>>(4).unwrap(), bytes);
     assert_eq!(row.get::<String>(5).unwrap(), "v");
     assert_eq!(row.get::<Interval>(6).unwrap(), interval);
-    assert_eq!(row.get::<Vec<Option<i32>>>(7).unwrap(), vec![Some(1), None, Some(3)]);
+    assert_eq!(
+        row.get::<Vec<Option<i32>>>(7).unwrap(),
+        vec![Some(1), None, Some(3)]
+    );
     assert_eq!(row.get::<Vec<String>>(8).unwrap(), vec!["a", "b"]);
 }
 
 #[tokio::test]
 async fn should_decodeNull_when_targetIsOption() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
 
-    let row = conn.query_one("SELECT NULL::int4, $1::text", &[&None::<String>]).await.unwrap();
+    let row = conn
+        .query_one("SELECT NULL::int4, $1::text", &[&None::<String>])
+        .await
+        .unwrap();
 
     assert_eq!(row.get::<Option<i32>>(0).unwrap(), None);
     assert_eq!(row.get::<Option<String>>(1).unwrap(), None);
@@ -128,10 +169,15 @@ async fn should_decodeNull_when_targetIsOption() {
 
 #[tokio::test]
 async fn should_decodeAsText_when_typeHasNoBinaryCodec() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
 
     let row = conn
-        .query_one("SELECT '192.168.0.1/24'::inet, $1::inet::text", &[&"10.0.0.1"])
+        .query_one(
+            "SELECT '192.168.0.1/24'::inet, $1::inet::text",
+            &[&"10.0.0.1"],
+        )
         .await
         .unwrap();
 
@@ -141,16 +187,28 @@ async fn should_decodeAsText_when_typeHasNoBinaryCodec() {
 
 #[tokio::test]
 async fn should_countAffectedRows_when_executingDml() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
     let table = common::unique_name("affected");
-    conn.batch_execute(&format!("CREATE TEMP TABLE {table} (id int primary key, name text)")).await.unwrap();
+    conn.batch_execute(&format!(
+        "CREATE TEMP TABLE {table} (id int primary key, name text)"
+    ))
+    .await
+    .unwrap();
 
     let inserted = conn
-        .execute(&format!("INSERT INTO {table} SELECT g, 'n' || g FROM generate_series(1, 25) g"), &[])
+        .execute(
+            &format!("INSERT INTO {table} SELECT g, 'n' || g FROM generate_series(1, 25) g"),
+            &[],
+        )
         .await
         .unwrap();
     let updated = conn
-        .execute(&format!("UPDATE {table} SET name = $1 WHERE id <= $2"), &[&"x", &10i32])
+        .execute(
+            &format!("UPDATE {table} SET name = $1 WHERE id <= $2"),
+            &[&"x", &10i32],
+        )
         .await
         .unwrap();
 
@@ -160,7 +218,9 @@ async fn should_countAffectedRows_when_executingDml() {
 
 #[tokio::test]
 async fn should_enforceRowCount_when_usingQueryOneAndOpt() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
 
     let none = conn.query_opt("SELECT 1 WHERE false", &[]).await.unwrap();
     let many = conn.query_one("SELECT generate_series(1, 2)", &[]).await;
@@ -172,7 +232,10 @@ async fn should_enforceRowCount_when_usingQueryOneAndOpt() {
 
 #[tokio::test]
 async fn should_reuseCachedStatement_when_cacheEvicts() {
-    let Some(mut conn) = common::connect_with(common::config().statement_cache_size(2)).await else { return };
+    let Some(mut conn) = common::connect_with(common::config().statement_cache_size(2)).await
+    else {
+        return;
+    };
 
     for round in 0..3 {
         for n in 0..5i32 {
@@ -190,25 +253,42 @@ async fn should_reuseCachedStatement_when_cacheEvicts() {
 
 #[tokio::test]
 async fn should_reprepare_when_cachedPlanResultTypeChanges() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
     let table = common::unique_name("replan");
-    conn.batch_execute(&format!("CREATE TABLE {table} (id int); INSERT INTO {table} VALUES (1)")).await.unwrap();
+    conn.batch_execute(&format!(
+        "CREATE TABLE {table} (id int); INSERT INTO {table} VALUES (1)"
+    ))
+    .await
+    .unwrap();
     let sql = format!("SELECT * FROM {table}");
     conn.query(sql.as_str(), &[]).await.unwrap();
 
-    conn.batch_execute(&format!("ALTER TABLE {table} ADD COLUMN extra text DEFAULT 'e'")).await.unwrap();
+    conn.batch_execute(&format!(
+        "ALTER TABLE {table} ADD COLUMN extra text DEFAULT 'e'"
+    ))
+    .await
+    .unwrap();
     let rows = conn.query(sql.as_str(), &[]).await.unwrap();
 
     assert_eq!(rows[0].len(), 2);
     assert_eq!(rows[0].get::<String>("extra").unwrap(), "e");
-    conn.batch_execute(&format!("DROP TABLE {table}")).await.unwrap();
+    conn.batch_execute(&format!("DROP TABLE {table}"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn should_streamAllRows_when_resultIsLargerThanFetchSize() {
-    let Some(mut conn) = common::connect_with(common::config().fetch_size(100)).await else { return };
+    let Some(mut conn) = common::connect_with(common::config().fetch_size(100)).await else {
+        return;
+    };
 
-    let mut stream = conn.query_stream("SELECT g FROM generate_series(1, 10000) g", &[]).await.unwrap();
+    let mut stream = conn
+        .query_stream("SELECT g FROM generate_series(1, 10000) g", &[])
+        .await
+        .unwrap();
     let mut sum = 0i64;
     let mut count = 0;
     while let Some(row) = stream.try_next().await.unwrap() {
@@ -223,10 +303,15 @@ async fn should_streamAllRows_when_resultIsLargerThanFetchSize() {
 
 #[tokio::test]
 async fn should_recoverConnection_when_streamDroppedEarly() {
-    let Some(mut conn) = common::connect_with(common::config().fetch_size(10)).await else { return };
+    let Some(mut conn) = common::connect_with(common::config().fetch_size(10)).await else {
+        return;
+    };
 
     {
-        let mut stream = conn.query_stream("SELECT g FROM generate_series(1, 100000) g", &[]).await.unwrap();
+        let mut stream = conn
+            .query_stream("SELECT g FROM generate_series(1, 100000) g", &[])
+            .await
+            .unwrap();
         stream.try_next().await.unwrap();
     }
     assert_eq!(conn.state(), ConnectionState::NeedsRecovery);
@@ -238,9 +323,13 @@ async fn should_recoverConnection_when_streamDroppedEarly() {
 
 #[tokio::test]
 async fn should_runAllStatements_when_pipelined() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
     let table = common::unique_name("pipe");
-    conn.batch_execute(&format!("CREATE TEMP TABLE {table} (id int)")).await.unwrap();
+    conn.batch_execute(&format!("CREATE TEMP TABLE {table} (id int)"))
+        .await
+        .unwrap();
     let insert = format!("INSERT INTO {table} VALUES ($1)");
     let count = format!("SELECT count(*)::int8 FROM {table}");
 
@@ -259,9 +348,13 @@ async fn should_runAllStatements_when_pipelined() {
 
 #[tokio::test]
 async fn should_rollBackWholePipeline_when_oneStatementFails() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
     let table = common::unique_name("pipefail");
-    conn.batch_execute(&format!("CREATE TABLE {table} (id int primary key)")).await.unwrap();
+    conn.batch_execute(&format!("CREATE TABLE {table} (id int primary key)"))
+        .await
+        .unwrap();
     let insert = format!("INSERT INTO {table} VALUES ($1)");
 
     let error = conn
@@ -281,21 +374,35 @@ async fn should_rollBackWholePipeline_when_oneStatementFails() {
     assert_eq!(error.kind(), relate_postgres::ErrorKind::UniqueViolation);
     assert_eq!(error.as_database().unwrap().row_offset, Some(1));
     assert_eq!(count, 0);
-    conn.batch_execute(&format!("DROP TABLE {table}")).await.unwrap();
+    conn.batch_execute(&format!("DROP TABLE {table}"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn should_copyRowsInAndOut_when_usingCopy() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
     let table = common::unique_name("copy");
-    conn.batch_execute(&format!("CREATE TEMP TABLE {table} (id int, name text)")).await.unwrap();
+    conn.batch_execute(&format!("CREATE TEMP TABLE {table} (id int, name text)"))
+        .await
+        .unwrap();
 
-    let mut sink = conn.copy_in(&format!("COPY {table} FROM STDIN")).await.unwrap();
+    let mut sink = conn
+        .copy_in(&format!("COPY {table} FROM STDIN"))
+        .await
+        .unwrap();
     for id in 0..1000 {
-        sink.send(format!("{id}\tname {id}\n").as_bytes()).await.unwrap();
+        sink.send(format!("{id}\tname {id}\n").as_bytes())
+            .await
+            .unwrap();
     }
     let copied = sink.finish().await.unwrap();
-    let mut source = conn.copy_out(&format!("COPY {table} TO STDOUT")).await.unwrap();
+    let mut source = conn
+        .copy_out(&format!("COPY {table} TO STDOUT"))
+        .await
+        .unwrap();
     let mut received = Vec::new();
     while let Some(chunk) = source.next().await.unwrap() {
         received.extend_from_slice(&chunk);
@@ -308,11 +415,18 @@ async fn should_copyRowsInAndOut_when_usingCopy() {
 
 #[tokio::test]
 async fn should_reportError_when_copyDataIsInvalid() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
     let table = common::unique_name("copybad");
-    conn.batch_execute(&format!("CREATE TEMP TABLE {table} (id int)")).await.unwrap();
+    conn.batch_execute(&format!("CREATE TEMP TABLE {table} (id int)"))
+        .await
+        .unwrap();
 
-    let mut sink = conn.copy_in(&format!("COPY {table} FROM STDIN")).await.unwrap();
+    let mut sink = conn
+        .copy_in(&format!("COPY {table} FROM STDIN"))
+        .await
+        .unwrap();
     sink.send(b"not a number\n").await.unwrap();
     let error = sink.finish().await.unwrap_err();
 
@@ -322,12 +436,19 @@ async fn should_reportError_when_copyDataIsInvalid() {
 
 #[tokio::test]
 async fn should_recover_when_copyInDroppedWithoutFinish() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
     let table = common::unique_name("copydrop");
-    conn.batch_execute(&format!("CREATE TEMP TABLE {table} (id int)")).await.unwrap();
+    conn.batch_execute(&format!("CREATE TEMP TABLE {table} (id int)"))
+        .await
+        .unwrap();
 
     {
-        let mut sink = conn.copy_in(&format!("COPY {table} FROM STDIN")).await.unwrap();
+        let mut sink = conn
+            .copy_in(&format!("COPY {table} FROM STDIN"))
+            .await
+            .unwrap();
         sink.send(b"1\n").await.unwrap();
     }
     let count: i64 = conn
@@ -342,16 +463,29 @@ async fn should_recover_when_copyInDroppedWithoutFinish() {
 
 #[tokio::test]
 async fn should_deliverNotification_when_listening() {
-    let Some(mut listener) = common::connect().await else { return };
-    let Some(mut notifier) = common::connect().await else { return };
+    let Some(mut listener) = common::connect().await else {
+        return;
+    };
+    let Some(mut notifier) = common::connect().await else {
+        return;
+    };
     let channel = common::unique_name("chan");
-    listener.batch_execute(&format!("LISTEN {channel}")).await.unwrap();
-
-    notifier.execute("SELECT pg_notify($1, $2)", &[&channel, &"hello"]).await.unwrap();
-    let notification = tokio::time::timeout(std::time::Duration::from_secs(5), listener.next_notification())
+    listener
+        .batch_execute(&format!("LISTEN {channel}"))
         .await
-        .unwrap()
         .unwrap();
+
+    notifier
+        .execute("SELECT pg_notify($1, $2)", &[&channel, &"hello"])
+        .await
+        .unwrap();
+    let notification = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        listener.next_notification(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     assert_eq!(notification.channel, channel);
     assert_eq!(notification.payload, "hello");
@@ -359,32 +493,38 @@ async fn should_deliverNotification_when_listening() {
 
 #[tokio::test]
 async fn should_failOver_when_firstHostIsUnreachable() {
-    let mut failover = relate_postgres::Config::new().host("127.0.0.1").port(1);
-    let base = common::config();
-    for host in base.get_hosts() {
-        failover = failover.host(host.to_string());
-    }
-    let failover = failover
-        .port(55417)
-        .user(base.get_user())
-        .password("relate")
-        .database(base.get_database().unwrap_or("relate"))
-        .tls_mode(relate_postgres::TlsMode::Disable);
     if std::env::var("RELATE_POSTGRES_URL").is_ok() {
         return;
     }
+    let failover: relate_postgres::Config =
+        "postgres://relate:relate@127.0.0.1:1,localhost:55417/relate?sslmode=disable"
+            .parse()
+            .unwrap();
 
-    let Some(mut conn) = common::connect_with(failover).await else { return };
+    let Some(mut conn) = common::connect_with(failover).await else {
+        return;
+    };
 
-    assert_eq!(conn.query_one("SELECT 1", &[]).await.unwrap().get::<i32>(0).unwrap(), 1);
+    assert_eq!(
+        conn.query_one("SELECT 1", &[])
+            .await
+            .unwrap()
+            .get::<i32>(0)
+            .unwrap(),
+        1
+    );
 }
 
 #[tokio::test]
 async fn should_rejectConnection_when_passwordIsWrong() {
-    let Some(_probe) = common::connect().await else { return };
+    let Some(_probe) = common::connect().await else {
+        return;
+    };
     let config = common::config().password("definitely-wrong");
 
-    let error = relate_postgres::Connection::connect(config).await.unwrap_err();
+    let error = relate_postgres::Connection::connect(config)
+        .await
+        .unwrap_err();
 
     assert_eq!(error.kind(), relate_postgres::ErrorKind::Authentication);
     assert_eq!(error.code(), Some("28P01"));
@@ -392,11 +532,18 @@ async fn should_rejectConnection_when_passwordIsWrong() {
 
 #[tokio::test]
 async fn should_closeConnection_when_backendIsTerminated() {
-    let Some(mut victim) = common::connect().await else { return };
-    let Some(mut admin) = common::connect().await else { return };
+    let Some(mut victim) = common::connect().await else {
+        return;
+    };
+    let Some(mut admin) = common::connect().await else {
+        return;
+    };
     let pid = victim.process_id().unwrap();
 
-    admin.execute("SELECT pg_terminate_backend($1)", &[&pid]).await.unwrap();
+    admin
+        .execute("SELECT pg_terminate_backend($1)", &[&pid])
+        .await
+        .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let error = victim.query("SELECT 1", &[]).await.unwrap_err();
 
@@ -416,19 +563,32 @@ fn column_names(row: &Row) -> Vec<&str> {
 
 #[tokio::test]
 async fn should_describeColumns_when_preparing() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
 
-    let statement = conn.prepare("SELECT $1::int8 AS a, $2::text AS b").await.unwrap();
-    let row = conn.query_one("SELECT 1 AS first, 2 AS second", &[]).await.unwrap();
+    let statement = conn
+        .prepare("SELECT $1::int8 AS a, $2::text AS b")
+        .await
+        .unwrap();
+    let row = conn
+        .query_one("SELECT 1 AS first, 2 AS second", &[])
+        .await
+        .unwrap();
 
-    assert_eq!(statement.parameters(), &[relate_postgres::Type::INT8, relate_postgres::Type::TEXT]);
+    assert_eq!(
+        statement.parameters(),
+        &[relate_postgres::Type::INT8, relate_postgres::Type::TEXT]
+    );
     assert_eq!(statement.columns()[1].name(), "b");
     assert_eq!(column_names(&row), vec!["first", "second"]);
 }
 
 #[tokio::test]
 async fn should_returnUsableError_when_copyGivenNonCopyStatement() {
-    let Some(mut conn) = common::connect().await else { return };
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
 
     let error = conn.copy_in("SELECT 1").await.unwrap_err();
 

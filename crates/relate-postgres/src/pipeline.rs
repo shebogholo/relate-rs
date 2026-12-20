@@ -4,10 +4,10 @@ use std::time::Duration;
 use relate_common::{DatabaseError, Error};
 
 use crate::call::CallFuture;
-use crate::connection::{database_error, unexpected, Connection};
+use crate::connection::{Connection, database_error, unexpected};
 use crate::proto::backend::Message;
 use crate::proto::frontend;
-use crate::query::{affected_rows, Params, ALL_ROWS, UNNAMED};
+use crate::query::{ALL_ROWS, Params, UNNAMED, affected_rows};
 use crate::row::Row;
 
 #[derive(Debug, Default)]
@@ -59,14 +59,21 @@ impl<'c, 'p: 'c> IntoFuture for Pipeline<'c, 'p> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let Pipeline { connection, items, timeout } = self;
+            let Pipeline {
+                connection,
+                items,
+                timeout,
+            } = self;
             let limit = connection.call_timeout(timeout);
             crate::call::timed!(connection, limit, run_pipeline(connection, &items))
         })
     }
 }
 
-async fn run_pipeline(connection: &mut Connection, items: &[(&str, Params<'_>)]) -> Result<Vec<QueryResult>, Error> {
+async fn run_pipeline(
+    connection: &mut Connection,
+    items: &[(&str, Params<'_>)],
+) -> Result<Vec<QueryResult>, Error> {
     connection.prepare_for_call().await?;
     if items.is_empty() {
         return Ok(Vec::new());
@@ -108,7 +115,9 @@ async fn collect_pipeline(
                 let columns = statements
                     .get(results.len())
                     .map(|statement| statement.shared_columns())
-                    .ok_or_else(|| Error::protocol("pipeline returned more results than statements"))?;
+                    .ok_or_else(|| {
+                        Error::protocol("pipeline returned more results than statements")
+                    })?;
                 match Row::new(columns, data) {
                     Ok(row) => current.rows.push(row),
                     Err(error) => return Err(connection.fail(error)),
@@ -119,7 +128,9 @@ async fn collect_pipeline(
                 results.push(std::mem::take(&mut current));
             }
             Message::EmptyQueryResponse => results.push(std::mem::take(&mut current)),
-            Message::ErrorResponse(error) if first_error.is_none() => first_error = Some((results.len(), error)),
+            Message::ErrorResponse(error) if first_error.is_none() => {
+                first_error = Some((results.len(), error))
+            }
             Message::BindComplete
             | Message::CloseComplete
             | Message::DataRow(_)

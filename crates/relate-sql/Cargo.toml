@@ -1,5 +1,42 @@
 [package]
 name = "relate-sql"
+description = "Async Rust drivers for PostgreSQL and Oracle without native client libraries"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["postgres", "oracle", "database", "async", "sql"]
+categories = ["database", "asynchronous"]
+
+[lib]
+name = "relate"
+
+[features]
+default = ["tls", "postgres", "pool"]
+postgres = ["dep:relate-postgres"]
+oracle = ["dep:relate-oracle"]
+pool = ["dep:relate-pool"]
+tls = ["relate-common/tls", "relate-postgres?/tls", "relate-oracle?/tls"]
+native-roots = ["tls", "relate-common/native-roots"]
+aws-lc-rs = ["tls", "relate-common/aws-lc-rs"]
+chrono = ["relate-postgres?/chrono", "relate-oracle?/chrono"]
+time = ["relate-postgres?/time", "relate-oracle?/time"]
+uuid = ["relate-postgres?/uuid", "relate-oracle?/uuid"]
+rust-decimal = ["relate-common/rust-decimal", "relate-postgres?/rust-decimal", "relate-oracle?/rust-decimal"]
+serde-json = ["relate-postgres?/serde-json", "relate-oracle?/serde-json"]
+md5 = ["relate-postgres?/md5"]
+
+[dependencies]
+relate-common.workspace = true
+relate-postgres = { workspace = true, optional = true }
+relate-oracle = { workspace = true, optional = true }
+relate-pool = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

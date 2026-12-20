@@ -1,0 +1,11 @@
+relate
+Copyright (c) 2026 relate contributors
+
+The Oracle TNS/TTC protocol implementation in relate-oracle was written with
+knowledge gained from python-oracledb thin mode
+(https://github.com/oracle/python-oracledb), Copyright (c) 2020, 2025, Oracle
+and/or its affiliates, licensed under the Apache License 2.0 and the
+Universal Permissive License 1.0.
+
+relate is not affiliated with or endorsed by Oracle Corporation or the
+PostgreSQL Global Development Group.

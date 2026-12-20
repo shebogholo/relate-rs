@@ -1,6 +1,6 @@
 use bytes::{BufMut, BytesMut};
-use relate_common::wire::patch;
 use relate_common::Error;
+use relate_common::wire::patch;
 
 pub const PROTOCOL_3_0: i32 = 196_608;
 pub const PROTOCOL_3_2: i32 = 196_610;
@@ -37,7 +37,11 @@ pub enum Encoded {
     Value(Format),
 }
 
-fn with_length(out: &mut BytesMut, tag: Option<u8>, body: impl FnOnce(&mut BytesMut) -> Result<(), Error>) -> Result<(), Error> {
+fn with_length(
+    out: &mut BytesMut,
+    tag: Option<u8>,
+    body: impl FnOnce(&mut BytesMut) -> Result<(), Error>,
+) -> Result<(), Error> {
     if let Some(tag) = tag {
         out.put_u8(tag);
     }
@@ -51,7 +55,9 @@ fn with_length(out: &mut BytesMut, tag: Option<u8>, body: impl FnOnce(&mut Bytes
 
 fn put_cstr(out: &mut BytesMut, value: &str) -> Result<(), Error> {
     if value.as_bytes().contains(&0) {
-        return Err(Error::encode("text sent to the server must not contain a zero byte"));
+        return Err(Error::encode(
+            "text sent to the server must not contain a zero byte",
+        ));
     }
     out.put_slice(value.as_bytes());
     out.put_u8(0);
@@ -59,7 +65,11 @@ fn put_cstr(out: &mut BytesMut, value: &str) -> Result<(), Error> {
 }
 
 fn count_i16(count: usize, what: &str) -> Result<i16, Error> {
-    i16::try_from(count).map_err(|_| Error::encode(format!("too many {what}: {count}, the protocol allows 32767")))
+    i16::try_from(count).map_err(|_| {
+        Error::encode(format!(
+            "too many {what}: {count}, the protocol allows 32767"
+        ))
+    })
 }
 
 pub fn startup(out: &mut BytesMut, version: i32, parameters: &[(&str, &str)]) -> Result<(), Error> {
@@ -92,10 +102,16 @@ pub fn password(out: &mut BytesMut, password: &str) -> Result<(), Error> {
     with_length(out, Some(TAG_PASSWORD), |out| put_cstr(out, password))
 }
 
-pub fn sasl_initial_response(out: &mut BytesMut, mechanism: &str, data: &[u8]) -> Result<(), Error> {
+pub fn sasl_initial_response(
+    out: &mut BytesMut,
+    mechanism: &str,
+    data: &[u8],
+) -> Result<(), Error> {
     with_length(out, Some(TAG_PASSWORD), |out| {
         put_cstr(out, mechanism)?;
-        out.put_i32(i32::try_from(data.len()).map_err(|_| Error::encode("SASL message too large"))?);
+        out.put_i32(
+            i32::try_from(data.len()).map_err(|_| Error::encode("SASL message too large"))?,
+        );
         out.put_slice(data);
         Ok(())
     })
@@ -112,7 +128,12 @@ pub fn query(out: &mut BytesMut, sql: &str) -> Result<(), Error> {
     with_length(out, Some(TAG_QUERY), |out| put_cstr(out, sql))
 }
 
-pub fn parse(out: &mut BytesMut, name: &str, sql: &str, parameter_types: &[u32]) -> Result<(), Error> {
+pub fn parse(
+    out: &mut BytesMut,
+    name: &str,
+    sql: &str,
+    parameter_types: &[u32],
+) -> Result<(), Error> {
     with_length(out, Some(TAG_PARSE), |out| {
         put_cstr(out, name)?;
         put_cstr(out, sql)?;
@@ -153,8 +174,9 @@ where
                     (Format::Binary, NULL_VALUE_LEN)
                 }
                 Encoded::Value(format) => {
-                    let len = i32::try_from(out.len() - length_at - 4)
-                        .map_err(|_| Error::encode(format!("parameter ${} is larger than 1 GiB", index + 1)))?;
+                    let len = i32::try_from(out.len() - length_at - 4).map_err(|_| {
+                        Error::encode(format!("parameter ${} is larger than 1 GiB", index + 1))
+                    })?;
                     (format, len)
                 }
             };
@@ -274,7 +296,8 @@ mod tests {
         .unwrap();
 
         let expected_body: &[u8] = &[
-            0, b's', b'1', 0, 0, 2, 0, 1, 0, 1, 0, 2, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 4, 0, 0, 0, 7, 0, 1, 0, 1,
+            0, b's', b'1', 0, 0, 2, 0, 1, 0, 1, 0, 2, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 4, 0, 0, 0,
+            7, 0, 1, 0, 1,
         ];
         assert_eq!(&out[5..], expected_body);
     }

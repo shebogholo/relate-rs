@@ -197,7 +197,10 @@ impl Connection {
     async fn fill_read_buf(&mut self) -> Result<(), Error> {
         self.read_buf.reserve(READ_CHUNK);
         match self.stream.read_buf(&mut self.read_buf).await {
-            Ok(0) => Err(self.fail(Error::new(ErrorKind::ConnectionLost, "server closed the connection"))),
+            Ok(0) => Err(self.fail(Error::new(
+                ErrorKind::ConnectionLost,
+                "server closed the connection",
+            ))),
             Ok(_) => Ok(()),
             Err(error) => Err(self.fail(Error::connection_lost(error))),
         }
@@ -238,7 +241,9 @@ impl Connection {
     fn deliver_notice(&self, notice: &DatabaseError) {
         match &self.notice_handler {
             Some(handler) => handler(notice),
-            None => tracing::info!(target: "relate::postgres", code = %notice.code, "{}", notice.message),
+            None => {
+                tracing::info!(target: "relate::postgres", code = %notice.code, "{}", notice.message)
+            }
         }
     }
 
@@ -281,7 +286,10 @@ impl Connection {
         self.is_in_call = false;
     }
 
-    pub(crate) async fn read_until_ready(&mut self, mut first_error: Option<DatabaseError>) -> Result<(), Error> {
+    pub(crate) async fn read_until_ready(
+        &mut self,
+        mut first_error: Option<DatabaseError>,
+    ) -> Result<(), Error> {
         while self.pending_syncs > 0 {
             match self.read_message().await? {
                 Message::ErrorResponse(error) if first_error.is_none() => first_error = Some(error),
@@ -311,7 +319,9 @@ impl Connection {
             Ok(Err(error)) => Err(error),
             Err(_) => Err(Error::new(
                 ErrorKind::Timeout,
-                format!("connection recovery did not finish within {limit:?}; the connection was closed"),
+                format!(
+                    "connection recovery did not finish within {limit:?}; the connection was closed"
+                ),
             )),
         };
         match result {
@@ -388,7 +398,10 @@ impl Connection {
                 Message::CommandComplete(tag) => tags.push(tag),
                 Message::ErrorResponse(error) if first_error.is_none() => first_error = Some(error),
                 Message::CopyInResponse => {
-                    frontend::copy_fail(&mut self.write_buf, "COPY FROM STDIN is not supported by batch_execute")?;
+                    frontend::copy_fail(
+                        &mut self.write_buf,
+                        "COPY FROM STDIN is not supported by batch_execute",
+                    )?;
                     self.flush().await?;
                 }
                 Message::RowDescription(_)
@@ -468,7 +481,10 @@ pub(crate) fn database_error(error: DatabaseError) -> Error {
 }
 
 pub(crate) fn unexpected(message: &Message) -> Error {
-    Error::protocol(format!("unexpected message from server: {}", message_name(message)))
+    Error::protocol(format!(
+        "unexpected message from server: {}",
+        message_name(message)
+    ))
 }
 
 fn message_name(message: &Message) -> &'static str {

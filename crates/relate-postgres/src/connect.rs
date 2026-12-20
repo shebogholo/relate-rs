@@ -3,19 +3,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bytes::BytesMut;
-use relate_common::{Error, ErrorKind, Stream};
 #[cfg(feature = "tls")]
 use relate_common::TlsMode;
+use relate_common::{Error, ErrorKind, Stream};
+#[cfg(feature = "tls")]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::config::{ChannelBinding, Config, Host};
-use crate::connection::{database_error, unexpected, BackendKey, Connection, Endpoint};
+use crate::connection::{BackendKey, Connection, Endpoint, database_error, unexpected};
 use crate::proto::backend::{Authentication, Message, TransactionStatus};
 use crate::proto::frontend;
 use crate::proto::scram::{self, ScramClient};
 use crate::statement::StatementCache;
 
+#[cfg(feature = "tls")]
 const SSL_ACCEPTED: u8 = b'S';
+#[cfg(feature = "tls")]
 const SSL_REFUSED: u8 = b'N';
 #[cfg(feature = "tls")]
 const ALPN_POSTGRESQL: &[u8] = b"postgresql";
@@ -29,13 +32,20 @@ impl Connection {
         let config = Arc::new(config);
         let mut last_error = None;
         for (host, port) in config.targets()? {
-            let attempt = tokio::time::timeout(config.connect_timeout, connect_one(config.clone(), host.clone(), port)).await;
+            let attempt = tokio::time::timeout(
+                config.connect_timeout,
+                connect_one(config.clone(), host.clone(), port),
+            )
+            .await;
             let error = match attempt {
                 Ok(Ok(connection)) => return Ok(connection),
                 Ok(Err(error)) => error,
                 Err(_) => Error::new(
                     ErrorKind::Connect,
-                    format!("connecting to {host}:{port} did not finish within {:?}", config.connect_timeout),
+                    format!(
+                        "connecting to {host}:{port} did not finish within {:?}",
+                        config.connect_timeout
+                    ),
                 )
                 .with_reached_server(false),
             };
@@ -50,7 +60,10 @@ impl Connection {
 }
 
 fn is_worth_next_host(error: &Error) -> bool {
-    matches!(error.kind(), ErrorKind::Connect | ErrorKind::ConnectionLost | ErrorKind::Timeout | ErrorKind::Tls)
+    matches!(
+        error.kind(),
+        ErrorKind::Connect | ErrorKind::ConnectionLost | ErrorKind::Timeout | ErrorKind::Tls
+    )
 }
 
 async fn connect_one(config: Arc<Config>, host: Host, port: u16) -> Result<Connection, Error> {
@@ -81,12 +94,19 @@ async fn connect_one(config: Arc<Config>, host: Host, port: u16) -> Result<Conne
 }
 
 fn connect_error(host: &Host, port: u16, error: std::io::Error) -> Error {
-    Error::new(ErrorKind::Connect, format!("cannot connect to {host}:{port}"))
-        .with_source(error)
-        .with_reached_server(false)
+    Error::new(
+        ErrorKind::Connect,
+        format!("cannot connect to {host}:{port}"),
+    )
+    .with_source(error)
+    .with_reached_server(false)
 }
 
-pub(crate) async fn open_stream_for(config: &Config, host: &Host, port: u16) -> Result<(Stream, bool), Error> {
+pub(crate) async fn open_stream_for(
+    config: &Config,
+    host: &Host,
+    port: u16,
+) -> Result<(Stream, bool), Error> {
     open_stream(config, host, port).await
 }
 
@@ -120,11 +140,17 @@ async fn open_unix(path: &Path, host: &Host, port: u16) -> Result<(Stream, bool)
 
 #[cfg(not(unix))]
 async fn open_unix(_path: &Path, _host: &Host, _port: u16) -> Result<(Stream, bool), Error> {
-    Err(Error::config("Unix sockets are not available on this platform"))
+    Err(Error::config(
+        "Unix sockets are not available on this platform",
+    ))
 }
 
 #[cfg(feature = "tls")]
-async fn negotiate_tls(config: &Config, host: &str, mut tcp: tokio::net::TcpStream) -> Result<(Stream, bool), Error> {
+async fn negotiate_tls(
+    config: &Config,
+    host: &str,
+    mut tcp: tokio::net::TcpStream,
+) -> Result<(Stream, bool), Error> {
     let mode = config.tls.effective_mode(host);
     if mode == TlsMode::Disable {
         return Ok((Stream::Tcp(tcp), false));
@@ -137,7 +163,9 @@ async fn negotiate_tls(config: &Config, host: &str, mut tcp: tokio::net::TcpStre
     }
     let mut request = BytesMut::new();
     frontend::ssl_request(&mut request);
-    tcp.write_all(&request).await.map_err(Error::connection_lost)?;
+    tcp.write_all(&request)
+        .await
+        .map_err(Error::connection_lost)?;
     let answer = tcp.read_u8().await.map_err(Error::connection_lost)?;
     match answer {
         SSL_ACCEPTED => {
@@ -152,12 +180,18 @@ async fn negotiate_tls(config: &Config, host: &str, mut tcp: tokio::net::TcpStre
             tracing::warn!(target: "relate::postgres", server_address = host, "server refused TLS; continuing without encryption (TlsMode::Prefer)");
             Ok((Stream::Tcp(tcp), false))
         }
-        other => Err(Error::protocol(format!("unexpected answer {other:#04x} to the TLS request"))),
+        other => Err(Error::protocol(format!(
+            "unexpected answer {other:#04x} to the TLS request"
+        ))),
     }
 }
 
 #[cfg(not(feature = "tls"))]
-async fn negotiate_tls(_config: &Config, _host: &str, tcp: tokio::net::TcpStream) -> Result<(Stream, bool), Error> {
+async fn negotiate_tls(
+    _config: &Config,
+    _host: &str,
+    tcp: tokio::net::TcpStream,
+) -> Result<(Stream, bool), Error> {
     Ok((Stream::Tcp(tcp), false))
 }
 
@@ -192,39 +226,58 @@ impl Connection {
             match self.read_message().await? {
                 Message::Authentication(Authentication::Ok) => return Ok(()),
                 Message::Authentication(Authentication::Cleartext) => self.send_cleartext().await?,
-                Message::Authentication(Authentication::Md5 { salt }) => self.send_md5(salt).await?,
+                Message::Authentication(Authentication::Md5 { salt }) => {
+                    self.send_md5(salt).await?
+                }
                 Message::Authentication(Authentication::Sasl { mechanisms }) => {
                     scram = Some(self.start_scram(&mechanisms).await?);
                 }
                 Message::Authentication(Authentication::SaslContinue(data)) => {
-                    let client = scram.as_mut().ok_or_else(|| Error::protocol("SASL continue without SASL start"))?;
+                    let client = scram
+                        .as_mut()
+                        .ok_or_else(|| Error::protocol("SASL continue without SASL start"))?;
                     let response = client.client_final(&data)?;
                     frontend::sasl_response(&mut self.write_buf, &response)?;
                     self.flush().await?;
                 }
                 Message::Authentication(Authentication::SaslFinal(data)) => {
-                    let client = scram.as_ref().ok_or_else(|| Error::protocol("SASL final without SASL start"))?;
+                    let client = scram
+                        .as_ref()
+                        .ok_or_else(|| Error::protocol("SASL final without SASL start"))?;
                     client.verify_server_final(&data)?;
                 }
                 Message::Authentication(Authentication::Unsupported(code)) => {
                     return Err(Error::new(
                         ErrorKind::Authentication,
-                        format!("server asked for authentication method {code}, which relate does not support"),
+                        format!(
+                            "server asked for authentication method {code}, which relate does not support"
+                        ),
                     ));
                 }
-                Message::NegotiateProtocolVersion { newest_minor, unsupported } => {
+                Message::NegotiateProtocolVersion {
+                    newest_minor,
+                    unsupported,
+                } => {
                     self.accept_protocol_version(newest_minor, &unsupported)?;
                 }
-                Message::ErrorResponse(error) => return Err(database_error(error).with_connection_usable(false)),
+                Message::ErrorResponse(error) => {
+                    return Err(database_error(error).with_connection_usable(false));
+                }
                 other => return Err(unexpected(&other)),
             }
         }
     }
 
-    fn accept_protocol_version(&mut self, newest: i32, unsupported: &[String]) -> Result<(), Error> {
+    fn accept_protocol_version(
+        &mut self,
+        newest: i32,
+        unsupported: &[String],
+    ) -> Result<(), Error> {
         let newest_minor = newest & PROTOCOL_MINOR_MASK;
         if !SUPPORTED_MINOR_VERSIONS.contains(&newest_minor) {
-            return Err(Error::protocol(format!("server offered unsupported protocol version 3.{newest_minor}")));
+            return Err(Error::protocol(format!(
+                "server offered unsupported protocol version 3.{newest_minor}"
+            )));
         }
         if !unsupported.is_empty() {
             tracing::debug!(target: "relate::postgres", options = ?unsupported, "server does not support some protocol options");
@@ -238,7 +291,12 @@ impl Connection {
             .password
             .as_ref()
             .map(|secret| secret.expose())
-            .ok_or_else(|| Error::new(ErrorKind::Authentication, "server requires a password but none was configured"))
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Authentication,
+                    "server requires a password but none was configured",
+                )
+            })
     }
 
     async fn send_cleartext(&mut self) -> Result<(), Error> {
@@ -258,8 +316,14 @@ impl Connection {
         use md5::{Digest, Md5};
         tracing::warn!(target: "relate::postgres", "server uses MD5 password authentication, which is deprecated; switch it to SCRAM-SHA-256");
         let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let inner = hex(&Md5::new().chain_update(self.password()?).chain_update(&self.config.user).finalize());
-        let outer = hex(&Md5::new().chain_update(inner.as_bytes()).chain_update(salt).finalize());
+        let inner = hex(&Md5::new()
+            .chain_update(self.password()?)
+            .chain_update(&self.config.user)
+            .finalize());
+        let outer = hex(&Md5::new()
+            .chain_update(inner.as_bytes())
+            .chain_update(salt)
+            .finalize());
         let response = format!("md5{outer}");
         frontend::password(&mut self.write_buf, &response)?;
         self.flush().await
@@ -277,7 +341,11 @@ impl Connection {
         let offers = |name: &str| mechanisms.iter().any(|mechanism| mechanism == name);
         let binding_mode = self.config.channel_binding;
         let certificate = self.server_certificate();
-        let (mechanism, binding) = match (offers(scram::SCRAM_SHA_256_PLUS), certificate, binding_mode) {
+        let (mechanism, binding) = match (
+            offers(scram::SCRAM_SHA_256_PLUS),
+            certificate,
+            binding_mode,
+        ) {
             (true, Some(certificate), ChannelBinding::Prefer | ChannelBinding::Require) => (
                 scram::SCRAM_SHA_256_PLUS,
                 scram::ChannelBinding::TlsServerEndPoint(scram::tls_server_end_point(&certificate)),
@@ -299,7 +367,9 @@ impl Connection {
             _ => {
                 return Err(Error::new(
                     ErrorKind::Authentication,
-                    format!("server offered SASL mechanisms {mechanisms:?}, none of which relate supports"),
+                    format!(
+                        "server offered SASL mechanisms {mechanisms:?}, none of which relate supports"
+                    ),
                 ));
             }
         };
@@ -322,14 +392,25 @@ impl Connection {
     async fn read_session_start(&mut self) -> Result<(), Error> {
         loop {
             match self.read_message().await? {
-                Message::BackendKeyData { process_id, secret_key } => {
-                    self.backend_key = Some(BackendKey { process_id, secret_key });
+                Message::BackendKeyData {
+                    process_id,
+                    secret_key,
+                } => {
+                    self.backend_key = Some(BackendKey {
+                        process_id,
+                        secret_key,
+                    });
                 }
-                Message::NegotiateProtocolVersion { newest_minor, unsupported } => {
+                Message::NegotiateProtocolVersion {
+                    newest_minor,
+                    unsupported,
+                } => {
                     self.accept_protocol_version(newest_minor, &unsupported)?;
                 }
                 Message::ReadyForQuery(_) => return Ok(()),
-                Message::ErrorResponse(error) => return Err(database_error(error).with_connection_usable(false)),
+                Message::ErrorResponse(error) => {
+                    return Err(database_error(error).with_connection_usable(false));
+                }
                 other => return Err(unexpected(&other)),
             }
         }
@@ -343,7 +424,9 @@ impl Connection {
             ))),
         }?;
         if self.parameter("integer_datetimes") == Some("off") {
-            return Err(Error::config("server uses floating-point timestamps, which relate does not support"));
+            return Err(Error::config(
+                "server uses floating-point timestamps, which relate does not support",
+            ));
         }
         Ok(())
     }

@@ -2,7 +2,7 @@ use bytes::{BufMut, BytesMut};
 use relate_common::{Decimal, Error, Interval};
 
 use super::numeric::{decode_numeric, encode_numeric};
-use super::{encode_mismatch, fixed, Encoded, FromSql, Format, SqlValue, ToSql, Type};
+use super::{Encoded, Format, FromSql, SqlValue, ToSql, Type, encode_mismatch, fixed};
 
 const INTEGER_TYPES: &[Type] = &[Type::INT2, Type::INT4, Type::INT8, Type::OID];
 const MAX_EXACT_F64_INTEGER: i128 = 1 << 53;
@@ -34,7 +34,8 @@ impl ToSql for bool {
 fn decode_integer(value: &SqlValue<'_>, rust_type: &str) -> Result<i128, Error> {
     if value.ty() == Type::NUMERIC {
         let decimal = decode_numeric(value, value.binary(&[Type::NUMERIC], rust_type)?)?;
-        return i128::try_from(&decimal).map_err(|_| value.invalid(&format!("{decimal} does not fit in {rust_type}")));
+        return i128::try_from(&decimal)
+            .map_err(|_| value.invalid(&format!("{decimal} does not fit in {rust_type}")));
     }
     let raw = value.binary(INTEGER_TYPES, rust_type)?;
     Ok(match value.ty() {
@@ -45,8 +46,17 @@ fn decode_integer(value: &SqlValue<'_>, rust_type: &str) -> Result<i128, Error> 
     })
 }
 
-fn encode_integer(value: i128, ty: Type, out: &mut BytesMut, rust_type: &str) -> Result<Encoded, Error> {
-    let out_of_range = || Error::encode(format!("{rust_type} value {value} does not fit in a parameter of type {ty}"));
+fn encode_integer(
+    value: i128,
+    ty: Type,
+    out: &mut BytesMut,
+    rust_type: &str,
+) -> Result<Encoded, Error> {
+    let out_of_range = || {
+        Error::encode(format!(
+            "{rust_type} value {value} does not fit in a parameter of type {ty}"
+        ))
+    };
     match ty {
         Type::INT2 => out.put_i16(i16::try_from(value).map_err(|_| out_of_range())?),
         Type::INT4 => out.put_i32(i32::try_from(value).map_err(|_| out_of_range())?),
@@ -119,7 +129,9 @@ impl ToSql for f64 {
             Type::FLOAT8 => out.put_f64(*self),
             Type::FLOAT4 if is_exact_f32(*self) => out.put_f32(*self as f32),
             Type::FLOAT4 => {
-                return Err(Error::encode(format!("f64 value {self} cannot be stored exactly in float4")));
+                return Err(Error::encode(format!(
+                    "f64 value {self} cannot be stored exactly in float4"
+                )));
             }
             _ => return Err(encode_mismatch("f64", ty)),
         }
@@ -160,7 +172,10 @@ impl<'a> FromSql<'a> for String {
 
 pub(crate) const JSONB_VERSION: u8 = 1;
 
-pub(crate) fn strip_jsonb_version<'a>(value: &SqlValue<'_>, raw: &'a [u8]) -> Result<&'a [u8], Error> {
+pub(crate) fn strip_jsonb_version<'a>(
+    value: &SqlValue<'_>,
+    raw: &'a [u8],
+) -> Result<&'a [u8], Error> {
     match raw.split_first() {
         Some((&JSONB_VERSION, rest)) => Ok(rest),
         _ => Err(value.invalid("unsupported jsonb binary version")),
@@ -235,7 +250,24 @@ impl ToSql for bytes::Bytes {
 impl<'a> FromSql<'a> for Interval {
     fn from_sql(value: SqlValue<'a>) -> Result<Self, Error> {
         let raw: [u8; 16] = fixed(&value, value.binary(&[Type::INTERVAL], "Interval")?)?;
-        let [m0, m1, m2, m3, m4, m5, m6, m7, d0, d1, d2, d3, n0, n1, n2, n3] = raw;
+        let [
+            m0,
+            m1,
+            m2,
+            m3,
+            m4,
+            m5,
+            m6,
+            m7,
+            d0,
+            d1,
+            d2,
+            d3,
+            n0,
+            n1,
+            n2,
+            n3,
+        ] = raw;
         let micros = i64::from_be_bytes([m0, m1, m2, m3, m4, m5, m6, m7]);
         let nanoseconds = micros
             .checked_mul(NANOS_PER_MICRO)
@@ -282,8 +314,11 @@ impl ToSql for Decimal {
                 Ok(BINARY)
             }
             Type::INT2 | Type::INT4 | Type::INT8 => {
-                let integer = i128::try_from(self)
-                    .map_err(|_| Error::encode(format!("decimal {self} is not an integer that fits in {ty}")))?;
+                let integer = i128::try_from(self).map_err(|_| {
+                    Error::encode(format!(
+                        "decimal {self} is not an integer that fits in {ty}"
+                    ))
+                })?;
                 encode_integer(integer, ty, out, "Decimal")
             }
             _ => Err(encode_mismatch("Decimal", ty)),

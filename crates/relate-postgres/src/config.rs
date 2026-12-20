@@ -281,7 +281,9 @@ impl FromStr for Config {
         let rest = url
             .strip_prefix("postgresql://")
             .or_else(|| url.strip_prefix("postgres://"))
-            .ok_or_else(|| Error::config("connection URL must start with postgres:// or postgresql://"))?;
+            .ok_or_else(|| {
+                Error::config("connection URL must start with postgres:// or postgresql://")
+            })?;
         let (rest, query) = match rest.split_once('?') {
             Some((rest, query)) => (rest, Some(query)),
             None => (rest, None),
@@ -302,7 +304,11 @@ impl FromStr for Config {
         if let Some(database) = path.filter(|path| !path.is_empty()) {
             config.database = Some(percent_decode(database)?);
         }
-        for pair in query.unwrap_or_default().split('&').filter(|pair| !pair.is_empty()) {
+        for pair in query
+            .unwrap_or_default()
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+        {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             apply_parameter(&mut config, &percent_decode(key)?, &percent_decode(value)?)?;
         }
@@ -356,7 +362,9 @@ fn parse_bool(key: &str, value: &str) -> Result<bool, Error> {
     match value {
         "1" | "true" | "on" | "yes" => Ok(true),
         "0" | "false" | "off" | "no" => Ok(false),
-        _ => Err(Error::config(format!("parameter {key} expects true or false, got {value:?}"))),
+        _ => Err(Error::config(format!(
+            "parameter {key} expects true or false, got {value:?}"
+        ))),
     }
 }
 
@@ -381,11 +389,15 @@ fn apply_parameter(config: &mut Config, key: &str, value: &str) -> Result<(), Er
         "dbname" => config.database = Some(value.to_owned()),
         "application_name" => config.application_name = Some(value.to_owned()),
         "options" => config.options = Some(value.to_owned()),
-        "connect_timeout" => config.connect_timeout = Duration::from_secs(parse_number(key, value)?),
+        "connect_timeout" => {
+            config.connect_timeout = Duration::from_secs(parse_number(key, value)?)
+        }
         "statement_timeout" => {
             config.statement_timeout = Some(Duration::from_millis(parse_number(key, value)?));
         }
-        "recovery_timeout" => config.recovery_timeout = Duration::from_millis(parse_number(key, value)?),
+        "recovery_timeout" => {
+            config.recovery_timeout = Duration::from_millis(parse_number(key, value)?)
+        }
         "statement_cache_size" => config.statement_cache_size = parse_number(key, value)?,
         "fetch_size" => config.fetch_size = parse_number::<u32>(key, value)?.max(1),
         "log_statements" => config.log_statements = parse_bool(key, value)?,
@@ -411,7 +423,11 @@ fn apply_parameter(config: &mut Config, key: &str, value: &str) -> Result<(), Er
         "sslkey" => config.tls.client_key = Some(PathBuf::from(value)),
         #[cfg(not(feature = "tls"))]
         "sslmode" if value == "disable" => {}
-        other => return Err(Error::config(format!("unknown connection parameter {other:?}"))),
+        other => {
+            return Err(Error::config(format!(
+                "unknown connection parameter {other:?}"
+            )));
+        }
     }
     Ok(())
 }
@@ -434,7 +450,8 @@ fn percent_decode(input: &str) -> Result<String, Error> {
             index += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| Error::config("connection URL is not valid UTF-8 after decoding"))
+    String::from_utf8(out)
+        .map_err(|_| Error::config("connection URL is not valid UTF-8 after decoding"))
 }
 
 #[cfg(test)]
@@ -450,7 +467,13 @@ mod tests {
         assert_eq!(config.user, "app@corp");
         assert_eq!(config.password.as_ref().unwrap().expose(), "p:ss");
         assert_eq!(config.database.as_deref(), Some("orders"));
-        assert_eq!(config.targets().unwrap(), vec![(Host::Tcp("db1".into()), 5433), (Host::Tcp("db2".into()), 5434)]);
+        assert_eq!(
+            config.targets().unwrap(),
+            vec![
+                (Host::Tcp("db1".into()), 5433),
+                (Host::Tcp("db2".into()), 5434)
+            ]
+        );
         assert_eq!(config.application_name.as_deref(), Some("svc"));
         assert_eq!(config.statement_cache_size, 10);
     }
@@ -475,7 +498,10 @@ mod tests {
     fn should_parseIpv6AndUnixHost_when_given() {
         let config: Config = "postgres://u@[::1]:6000/d?host=/tmp".parse().unwrap();
 
-        assert_eq!(config.hosts, vec![Host::Tcp("::1".into()), Host::Unix("/tmp".into())]);
+        assert_eq!(
+            config.hosts,
+            vec![Host::Tcp("::1".into()), Host::Unix("/tmp".into())]
+        );
     }
 
     #[test]

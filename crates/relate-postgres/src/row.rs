@@ -62,7 +62,11 @@ impl RowIndex for str {
         columns
             .iter()
             .position(|column| column.name == self)
-            .or_else(|| columns.iter().position(|column| column.name.eq_ignore_ascii_case(self)))
+            .or_else(|| {
+                columns
+                    .iter()
+                    .position(|column| column.name.eq_ignore_ascii_case(self))
+            })
     }
 }
 
@@ -137,7 +141,10 @@ impl Row {
 impl fmt::Debug for Row {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Row")
-            .field("columns", &self.columns.iter().map(Column::name).collect::<Vec<_>>())
+            .field(
+                "columns",
+                &self.columns.iter().map(Column::name).collect::<Vec<_>>(),
+            )
             .finish_non_exhaustive()
     }
 }

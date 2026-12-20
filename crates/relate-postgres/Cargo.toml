@@ -41,6 +41,7 @@ serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+time = { workspace = true, features = ["macros"] }
 proptest.workspace = true
 
 [lints]

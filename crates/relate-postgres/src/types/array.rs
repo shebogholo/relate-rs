@@ -1,8 +1,8 @@
 use bytes::{BufMut, BytesMut};
-use relate_common::wire::{patch, Reader};
 use relate_common::Error;
+use relate_common::wire::{Reader, patch};
 
-use super::{encode_mismatch, Encoded, Format, FromSql, SqlValue, ToSql, Type};
+use super::{Encoded, Format, FromSql, SqlValue, ToSql, Type, encode_mismatch};
 
 const NULL_LENGTH: i32 = -1;
 const LOWER_BOUND: i32 = 1;
@@ -42,10 +42,16 @@ impl<'a, T: FromSql<'a>> FromSql<'a> for Vec<T> {
             let element = if len == NULL_LENGTH {
                 None
             } else {
-                let len = usize::try_from(len).map_err(|_| value.invalid("negative element length"))?;
+                let len =
+                    usize::try_from(len).map_err(|_| value.invalid("negative element length"))?;
                 Some(reader.take(len)?)
             };
-            elements.push(T::from_sql(SqlValue::new(element_type, Format::Binary, element, value.column()))?);
+            elements.push(T::from_sql(SqlValue::new(
+                element_type,
+                Format::Binary,
+                element,
+                value.column(),
+            ))?);
         }
         if !reader.is_empty() {
             return Err(value.invalid("array has trailing bytes"));
@@ -56,7 +62,8 @@ impl<'a, T: FromSql<'a>> FromSql<'a> for Vec<T> {
 
 fn encode_array<T: ToSql>(items: &[T], ty: Type, out: &mut BytesMut) -> Result<Encoded, Error> {
     let element_type = ty.element().ok_or_else(|| encode_mismatch("slice", ty))?;
-    let count = i32::try_from(items.len()).map_err(|_| Error::encode("array has more than 2^31 elements"))?;
+    let count = i32::try_from(items.len())
+        .map_err(|_| Error::encode("array has more than 2^31 elements"))?;
     out.put_i32(ONE_DIMENSION);
     let nulls_at = out.len();
     out.put_i32(0);
@@ -111,8 +118,13 @@ mod tests {
         let mut out = BytesMut::new();
 
         items.to_sql(Type::INT4_ARRAY, &mut out).unwrap();
-        let decoded: Vec<Option<i32>> =
-            Vec::from_sql(SqlValue::new(Type::INT4_ARRAY, Format::Binary, Some(&out), "a")).unwrap();
+        let decoded: Vec<Option<i32>> = Vec::from_sql(SqlValue::new(
+            Type::INT4_ARRAY,
+            Format::Binary,
+            Some(&out),
+            "a",
+        ))
+        .unwrap();
 
         assert_eq!(decoded, items);
     }
@@ -123,7 +135,12 @@ mod tests {
         let mut out = BytesMut::new();
         items.to_sql(Type::INT4_ARRAY, &mut out).unwrap();
 
-        let decoded = Vec::<i32>::from_sql(SqlValue::new(Type::INT4_ARRAY, Format::Binary, Some(&out), "a"));
+        let decoded = Vec::<i32>::from_sql(SqlValue::new(
+            Type::INT4_ARRAY,
+            Format::Binary,
+            Some(&out),
+            "a",
+        ));
 
         assert!(decoded.is_err());
     }

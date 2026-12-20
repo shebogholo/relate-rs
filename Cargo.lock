@@ -754,6 +754,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "socket2",
  "time",
  "tokio",
  "tracing",
@@ -764,6 +765,12 @@ dependencies = [
 [[package]]
 name = "relate-pool"
 version = "0.1.0"
+dependencies = [
+ "relate-common",
+ "relate-postgres",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "relate-postgres"
@@ -791,6 +798,13 @@ dependencies = [
 [[package]]
 name = "relate-sql"
 version = "0.1.0"
+dependencies = [
+ "relate-common",
+ "relate-oracle",
+ "relate-pool",
+ "relate-postgres",
+ "tokio",
+]
 
 [[package]]
 name = "ring"
@@ -1071,6 +1085,7 @@ dependencies = [
  "powerfmt",
  "serde_core",
  "time-core",
+ "time-macros",
 ]
 
 [[package]]
@@ -1078,6 +1093,16 @@ name = "time-core"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b36ee98fd31ec7426d599183e8fe26932a8dc1fb76ddb6214d05493377d34ca"
+
+[[package]]
+name = "time-macros"
+version = "0.2.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71e552d1249bf61ac2a52db88179fd0673def1e1ad8243a00d9ec9ed71fee3dd"
+dependencies = [
+ "num-conv",
+ "time-core",
+]
 
 [[package]]
 name = "tokio"

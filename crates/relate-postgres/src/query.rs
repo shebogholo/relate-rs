@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use relate_common::{DatabaseError, Error};
 
-use crate::connection::{database_error, unexpected, Connection};
+use crate::connection::{Connection, database_error, unexpected};
 use crate::proto::backend::{FieldDescription, Message, TransactionStatus};
 use crate::proto::frontend;
 use crate::proto::sqlstate;
@@ -55,7 +55,9 @@ impl Connection {
         let mut first_error: Option<DatabaseError> = None;
         while self.pending_syncs > 0 {
             match self.read_message().await? {
-                Message::ParameterDescription(oids) => parameters = oids.into_iter().map(Type::from_oid).collect(),
+                Message::ParameterDescription(oids) => {
+                    parameters = oids.into_iter().map(Type::from_oid).collect()
+                }
                 Message::RowDescription(description) => fields = description,
                 Message::ErrorResponse(error) if first_error.is_none() => first_error = Some(error),
                 Message::ParseComplete
@@ -72,12 +74,24 @@ impl Connection {
         }
         let columns = fields
             .into_iter()
-            .map(|field| Column::new(field.name, Type::from_oid(field.type_oid), field.table_oid, field.column_id))
+            .map(|field| {
+                Column::new(
+                    field.name,
+                    Type::from_oid(field.type_oid),
+                    field.table_oid,
+                    field.column_id,
+                )
+            })
             .collect();
         Ok(Statement::new(name.to_owned(), parameters, columns))
     }
 
-    pub(crate) fn encode_bind(&mut self, portal: &str, statement: &Statement, params: Params<'_>) -> Result<(), Error> {
+    pub(crate) fn encode_bind(
+        &mut self,
+        portal: &str,
+        statement: &Statement,
+        params: Params<'_>,
+    ) -> Result<(), Error> {
         let expected = statement.parameters().len();
         if params.len() != expected {
             return Err(Error::encode(format!(
@@ -96,7 +110,10 @@ impl Connection {
                 (Some(param), Some(ty)) => param
                     .to_sql(*ty, out)
                     .map_err(|error| error.with_context(format!("parameter ${}", index + 1))),
-                _ => Err(Error::encode(format!("parameter ${} is missing", index + 1))),
+                _ => Err(Error::encode(format!(
+                    "parameter ${} is missing",
+                    index + 1
+                ))),
             },
             statement.result_formats(),
         );
@@ -126,11 +143,17 @@ impl Connection {
         };
         let is_stale = database.code == sqlstate::INVALID_SQL_STATEMENT_NAME
             || (database.code == sqlstate::FEATURE_NOT_SUPPORTED
-                && database.message.contains(sqlstate::CACHED_PLAN_CHANGED_MESSAGE));
+                && database
+                    .message
+                    .contains(sqlstate::CACHED_PLAN_CHANGED_MESSAGE));
         is_stale && self.transaction == TransactionStatus::Idle && self.statements.is_enabled()
     }
 
-    pub(crate) async fn execute_statement(&mut self, statement: &Statement, params: Params<'_>) -> Result<Outcome, Error> {
+    pub(crate) async fn execute_statement(
+        &mut self,
+        statement: &Statement,
+        params: Params<'_>,
+    ) -> Result<Outcome, Error> {
         self.encode_bind(UNNAMED, statement, params)?;
         self.queue_evicted_closes()?;
         self.begin_exchange();
@@ -149,10 +172,12 @@ impl Connection {
         let mut first_error: Option<DatabaseError> = None;
         while self.pending_syncs > 0 {
             match self.read_message().await? {
-                Message::DataRow(data) if first_error.is_none() => match Row::new(columns.clone(), data) {
-                    Ok(row) => outcome.rows.push(row),
-                    Err(error) => return Err(self.fail(error)),
-                },
+                Message::DataRow(data) if first_error.is_none() => {
+                    match Row::new(columns.clone(), data) {
+                        Ok(row) => outcome.rows.push(row),
+                        Err(error) => return Err(self.fail(error)),
+                    }
+                }
                 Message::CommandComplete(tag) => outcome.affected = affected_rows(&tag),
                 Message::ErrorResponse(error) if first_error.is_none() => first_error = Some(error),
                 Message::BindComplete
@@ -182,7 +207,10 @@ impl Connection {
 }
 
 pub(crate) fn affected_rows(tag: &str) -> u64 {
-    tag.rsplit(' ').next().and_then(|count| count.parse().ok()).unwrap_or(0)
+    tag.rsplit(' ')
+        .next()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

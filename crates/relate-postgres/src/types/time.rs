@@ -2,7 +2,7 @@ use bytes::{BufMut, BytesMut};
 use relate_common::Error;
 use time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
-use super::{encode_mismatch, fixed, Encoded, Format, FromSql, SqlValue, ToSql, Type};
+use super::{Encoded, Format, FromSql, SqlValue, ToSql, Type, encode_mismatch, fixed};
 
 const BINARY: Encoded = Encoded::Value(Format::Binary);
 const NANOS_PER_MICRO: u32 = 1_000;
@@ -16,7 +16,11 @@ fn epoch() -> PrimitiveDateTime {
     PrimitiveDateTime::new(epoch_date(), Time::MIDNIGHT)
 }
 
-fn decode_timestamp(value: &SqlValue<'_>, accepted: &[Type], rust_type: &str) -> Result<PrimitiveDateTime, Error> {
+fn decode_timestamp(
+    value: &SqlValue<'_>,
+    accepted: &[Type],
+    rust_type: &str,
+) -> Result<PrimitiveDateTime, Error> {
     let micros = i64::from_be_bytes(fixed(value, value.binary(accepted, rust_type)?)?);
     if micros == i64::MAX || micros == i64::MIN {
         return Err(value.invalid("infinite timestamps have no time-crate representation"));
@@ -54,7 +58,8 @@ impl ToSql for PrimitiveDateTime {
 
 impl<'a> FromSql<'a> for OffsetDateTime {
     fn from_sql(value: SqlValue<'a>) -> Result<Self, Error> {
-        decode_timestamp(&value, &[Type::TIMESTAMPTZ], "OffsetDateTime").map(PrimitiveDateTime::assume_utc)
+        decode_timestamp(&value, &[Type::TIMESTAMPTZ], "OffsetDateTime")
+            .map(PrimitiveDateTime::assume_utc)
     }
 }
 
@@ -64,7 +69,10 @@ impl ToSql for OffsetDateTime {
             return Err(encode_mismatch("OffsetDateTime", ty));
         }
         let utc = self.to_offset(UtcOffset::UTC);
-        out.put_i64(exact_micros(PrimitiveDateTime::new(utc.date(), utc.time()), "OffsetDateTime")?);
+        out.put_i64(exact_micros(
+            PrimitiveDateTime::new(utc.date(), utc.time()),
+            "OffsetDateTime",
+        )?);
         Ok(BINARY)
     }
 }
@@ -106,7 +114,9 @@ impl ToSql for Time {
             return Err(encode_mismatch("Time", ty));
         }
         if self.nanosecond() % NANOS_PER_MICRO != 0 {
-            return Err(Error::encode("Time has sub-microsecond precision, which PostgreSQL would lose"));
+            return Err(Error::encode(
+                "Time has sub-microsecond precision, which PostgreSQL would lose",
+            ));
         }
         let micros = i64::try_from((*self - Time::MIDNIGHT).whole_microseconds())
             .map_err(|_| Error::encode("time is out of range"))?;

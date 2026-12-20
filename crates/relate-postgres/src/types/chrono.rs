@@ -1,8 +1,10 @@
 use bytes::{BufMut, BytesMut};
-use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{
+    DateTime, Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc,
+};
 use relate_common::Error;
 
-use super::{encode_mismatch, fixed, Encoded, Format, FromSql, SqlValue, ToSql, Type};
+use super::{Encoded, Format, FromSql, SqlValue, ToSql, Type, encode_mismatch, fixed};
 
 const BINARY: Encoded = Encoded::Value(Format::Binary);
 const INFINITY_MICROS: i64 = i64::MAX;
@@ -19,7 +21,11 @@ fn epoch() -> NaiveDateTime {
     epoch_date().and_time(NaiveTime::MIN)
 }
 
-fn decode_timestamp(value: &SqlValue<'_>, accepted: &[Type], rust_type: &str) -> Result<NaiveDateTime, Error> {
+fn decode_timestamp(
+    value: &SqlValue<'_>,
+    accepted: &[Type],
+    rust_type: &str,
+) -> Result<NaiveDateTime, Error> {
     let micros = i64::from_be_bytes(fixed(value, value.binary(accepted, rust_type)?)?);
     if micros == INFINITY_MICROS || micros == NEGATIVE_INFINITY_MICROS {
         return Err(value.invalid("infinite timestamps have no chrono representation"));
@@ -108,8 +114,10 @@ impl ToSql for NaiveDate {
 impl<'a> FromSql<'a> for NaiveTime {
     fn from_sql(value: SqlValue<'a>) -> Result<Self, Error> {
         let micros = i64::from_be_bytes(fixed(&value, value.binary(&[Type::TIME], "NaiveTime")?)?);
-        let seconds = u32::try_from(micros.div_euclid(1_000_000)).map_err(|_| value.invalid("time is out of range"))?;
-        let nanos = u32::try_from(micros.rem_euclid(1_000_000) * 1_000).map_err(|_| value.invalid("time is out of range"))?;
+        let seconds = u32::try_from(micros.div_euclid(1_000_000))
+            .map_err(|_| value.invalid("time is out of range"))?;
+        let nanos = u32::try_from(micros.rem_euclid(1_000_000) * 1_000)
+            .map_err(|_| value.invalid("time is out of range"))?;
         NaiveTime::from_num_seconds_from_midnight_opt(seconds, nanos)
             .ok_or_else(|| value.invalid("time is outside 00:00..24:00"))
     }
@@ -121,9 +129,12 @@ impl ToSql for NaiveTime {
             return Err(encode_mismatch("NaiveTime", ty));
         }
         if self.nanosecond() % NANOS_PER_MICRO != 0 {
-            return Err(Error::encode("NaiveTime has sub-microsecond precision, which PostgreSQL would lose"));
+            return Err(Error::encode(
+                "NaiveTime has sub-microsecond precision, which PostgreSQL would lose",
+            ));
         }
-        let micros = i64::from(self.num_seconds_from_midnight()) * 1_000_000 + i64::from(self.nanosecond() / NANOS_PER_MICRO);
+        let micros = i64::from(self.num_seconds_from_midnight()) * 1_000_000
+            + i64::from(self.nanosecond() / NANOS_PER_MICRO);
         out.put_i64(micros);
         Ok(BINARY)
     }
@@ -144,16 +155,25 @@ mod tests {
 
     #[test]
     fn should_roundTrip_when_temporalValuesAreExact() {
-        let timestamp = NaiveDate::from_ymd_opt(1969, 7, 20).unwrap().and_hms_micro_opt(20, 17, 40, 123_456).unwrap();
+        let timestamp = NaiveDate::from_ymd_opt(1969, 7, 20)
+            .unwrap()
+            .and_hms_micro_opt(20, 17, 40, 123_456)
+            .unwrap();
         assert_eq!(round_trip(timestamp, Type::TIMESTAMP), timestamp);
-        assert_eq!(round_trip(timestamp.and_utc(), Type::TIMESTAMPTZ), timestamp.and_utc());
+        assert_eq!(
+            round_trip(timestamp.and_utc(), Type::TIMESTAMPTZ),
+            timestamp.and_utc()
+        );
         assert_eq!(round_trip(timestamp.date(), Type::DATE), timestamp.date());
         assert_eq!(round_trip(timestamp.time(), Type::TIME), timestamp.time());
     }
 
     #[test]
     fn should_refuseEncode_when_nanosecondsWouldBeLost() {
-        let timestamp = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap().and_hms_nano_opt(0, 0, 0, 1).unwrap();
+        let timestamp = NaiveDate::from_ymd_opt(2024, 1, 1)
+            .unwrap()
+            .and_hms_nano_opt(0, 0, 0, 1)
+            .unwrap();
         let mut out = BytesMut::new();
 
         assert!(timestamp.to_sql(Type::TIMESTAMP, &mut out).is_err());
@@ -163,7 +183,12 @@ mod tests {
     fn should_refuseDecode_when_timestampIsInfinite() {
         let raw = i64::MAX.to_be_bytes();
 
-        let decoded = NaiveDateTime::from_sql(SqlValue::new(Type::TIMESTAMP, Format::Binary, Some(&raw), "c"));
+        let decoded = NaiveDateTime::from_sql(SqlValue::new(
+            Type::TIMESTAMP,
+            Format::Binary,
+            Some(&raw),
+            "c",
+        ));
 
         assert!(decoded.is_err());
     }

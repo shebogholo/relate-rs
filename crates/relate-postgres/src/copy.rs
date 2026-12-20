@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use relate_common::{DatabaseError, Error};
 
-use crate::connection::{unexpected, Connection};
+use crate::connection::{Connection, unexpected};
 use crate::proto::backend::Message;
 use crate::proto::frontend;
 use crate::query::affected_rows;
@@ -41,8 +41,14 @@ impl Connection {
         let result = self.read_until_ready(first_error).await;
         self.end_exchange();
         result?;
-        let direction = if expect_in { "COPY ... FROM STDIN" } else { "COPY ... TO STDOUT" };
-        Err(Error::encode(format!("this call needs a {direction} statement")))
+        let direction = if expect_in {
+            "COPY ... FROM STDIN"
+        } else {
+            "COPY ... TO STDOUT"
+        };
+        Err(Error::encode(format!(
+            "this call needs a {direction} statement"
+        )))
     }
 
     pub async fn copy_in(&mut self, sql: &str) -> Result<CopyIn<'_>, Error> {

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use relate_common::{DatabaseError, Error};
 
-use crate::connection::{unexpected, Connection};
+use crate::connection::{Connection, unexpected};
 use crate::proto::backend::Message;
 use crate::proto::frontend;
 use crate::query::{Params, UNNAMED};
@@ -17,7 +17,11 @@ pub struct RowStream<'c> {
 }
 
 impl Connection {
-    pub async fn query_stream(&mut self, sql: &str, params: Params<'_>) -> Result<RowStream<'_>, Error> {
+    pub async fn query_stream(
+        &mut self,
+        sql: &str,
+        params: Params<'_>,
+    ) -> Result<RowStream<'_>, Error> {
         self.prepare_for_call().await?;
         let statement = self.prepare_cached(sql).await?;
         self.encode_bind(UNNAMED, &statement, params)?;
@@ -55,8 +59,12 @@ impl RowStream<'_> {
                     };
                 }
                 Message::PortalSuspended => self.fetch_more().await?,
-                Message::CommandComplete(_) | Message::EmptyQueryResponse => return self.finish(None).await.map(|_| None),
-                Message::ErrorResponse(error) => return self.finish(Some(error)).await.map(|_| None),
+                Message::CommandComplete(_) | Message::EmptyQueryResponse => {
+                    return self.finish(None).await.map(|_| None);
+                }
+                Message::ErrorResponse(error) => {
+                    return self.finish(Some(error)).await.map(|_| None);
+                }
                 Message::BindComplete | Message::CloseComplete => {}
                 other => return Err(self.connection.fail(unexpected(&other))),
             }

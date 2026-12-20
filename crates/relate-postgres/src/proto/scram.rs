@@ -1,5 +1,5 @@
 use hmac::{Hmac, KeyInit, Mac};
-use relate_common::{base64_decode, base64_encode, Error, ErrorKind};
+use relate_common::{Error, ErrorKind, base64_decode, base64_encode};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use zeroize::Zeroizing;
 
@@ -52,12 +52,20 @@ impl ScramClient {
     pub fn new(password: &str, binding: ChannelBinding) -> Result<Self, Error> {
         let mut raw = [0u8; NONCE_LEN];
         getrandom::fill(&mut raw).map_err(|error| {
-            Error::new(ErrorKind::Authentication, format!("cannot generate a SCRAM nonce: {error}"))
+            Error::new(
+                ErrorKind::Authentication,
+                format!("cannot generate a SCRAM nonce: {error}"),
+            )
         })?;
         Ok(Self::with_nonce("", password, binding, base64_encode(&raw)))
     }
 
-    pub fn with_nonce(user: &str, password: &str, binding: ChannelBinding, client_nonce: String) -> Self {
+    pub fn with_nonce(
+        user: &str,
+        password: &str,
+        binding: ChannelBinding,
+        client_nonce: String,
+    ) -> Self {
         let client_first_bare = format!("n={user},r={client_nonce}");
         Self {
             password: Zeroizing::new(password.to_owned()),
@@ -73,7 +81,8 @@ impl ScramClient {
     }
 
     pub fn client_final(&mut self, server_first: &[u8]) -> Result<Vec<u8>, Error> {
-        let server_first = std::str::from_utf8(server_first).map_err(|_| auth_error("server-first message is not UTF-8"))?;
+        let server_first = std::str::from_utf8(server_first)
+            .map_err(|_| auth_error("server-first message is not UTF-8"))?;
         let (nonce, salt, iterations) = parse_server_first(server_first)?;
         if !nonce.starts_with(&self.client_nonce) || nonce.len() <= self.client_nonce.len() {
             return Err(auth_error("server nonce does not extend the client nonce"));
@@ -85,16 +94,25 @@ impl ScramClient {
         let without_proof = format!("c={channel},r={nonce}");
         let auth_message = format!("{},{server_first},{without_proof}", self.client_first_bare);
         let client_signature = hmac(&stored_key, auth_message.as_bytes())?;
-        let proof: Vec<u8> = client_key.iter().zip(client_signature.iter()).map(|(k, s)| k ^ s).collect();
+        let proof: Vec<u8> = client_key
+            .iter()
+            .zip(client_signature.iter())
+            .map(|(k, s)| k ^ s)
+            .collect();
         let server_key = hmac(salted.as_ref(), b"Server Key")?;
-        self.expected_server_signature = Some(Zeroizing::new(hmac(server_key.as_ref(), auth_message.as_bytes())?.to_vec()));
+        self.expected_server_signature = Some(Zeroizing::new(
+            hmac(server_key.as_ref(), auth_message.as_bytes())?.to_vec(),
+        ));
         Ok(format!("{without_proof},p={}", base64_encode(&proof)).into_bytes())
     }
 
     pub fn verify_server_final(&self, server_final: &[u8]) -> Result<(), Error> {
-        let text = std::str::from_utf8(server_final).map_err(|_| auth_error("server-final message is not UTF-8"))?;
+        let text = std::str::from_utf8(server_final)
+            .map_err(|_| auth_error("server-final message is not UTF-8"))?;
         if let Some(reason) = text.strip_prefix("e=") {
-            return Err(auth_error(&format!("server rejected SCRAM authentication: {reason}")));
+            return Err(auth_error(&format!(
+                "server rejected SCRAM authentication: {reason}"
+            )));
         }
         let signature = text
             .split(',')
@@ -106,7 +124,9 @@ impl ScramClient {
             .as_ref()
             .ok_or_else(|| auth_error("server-final message arrived before client-final"))?;
         if !constant_time_eq(&signature, expected) {
-            return Err(auth_error("server signature does not match: the server does not know the password"));
+            return Err(auth_error(
+                "server signature does not match: the server does not know the password",
+            ));
         }
         Ok(())
     }
@@ -151,7 +171,12 @@ fn hmac(key: &[u8], message: &[u8]) -> Result<Zeroizing<[u8; 32]>, Error> {
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    left.len() == right.len() && left.iter().zip(right).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
 }
 
 fn auth_error(message: &str) -> Error {
@@ -167,8 +192,12 @@ const DER_OID: u8 = 0x06;
 
 pub fn tls_server_end_point(certificate: &[u8]) -> Vec<u8> {
     match signature_algorithm(certificate) {
-        Some(oid) if oid == OID_SHA384_RSA || oid == OID_ECDSA_SHA384 => Sha384::digest(certificate).to_vec(),
-        Some(oid) if oid == OID_SHA512_RSA || oid == OID_ECDSA_SHA512 => Sha512::digest(certificate).to_vec(),
+        Some(oid) if oid == OID_SHA384_RSA || oid == OID_ECDSA_SHA384 => {
+            Sha384::digest(certificate).to_vec()
+        }
+        Some(oid) if oid == OID_SHA512_RSA || oid == OID_ECDSA_SHA512 => {
+            Sha512::digest(certificate).to_vec()
+        }
         _ => Sha256::digest(certificate).to_vec(),
     }
 }
@@ -198,7 +227,9 @@ fn der_element(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
             return None;
         }
         let (len_bytes, rest) = rest.split_at_checked(count)?;
-        let len = len_bytes.iter().fold(0usize, |acc, byte| (acc << 8) | usize::from(*byte));
+        let len = len_bytes
+            .iter()
+            .fold(0usize, |acc, byte| (acc << 8) | usize::from(*byte));
         (len, rest)
     };
     let (content, after) = rest.split_at_checked(len)?;
@@ -211,7 +242,12 @@ mod tests {
 
     #[test]
     fn should_matchRfc7677Vector_when_computingProof() {
-        let mut client = ScramClient::with_nonce("user", "pencil", ChannelBinding::Unsupported, "rOprNGfwEbeRWgbNEkqO".into());
+        let mut client = ScramClient::with_nonce(
+            "user",
+            "pencil",
+            ChannelBinding::Unsupported,
+            "rOprNGfwEbeRWgbNEkqO".into(),
+        );
         let server_first = b"r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
 
         let client_final = client.client_final(server_first).unwrap();
@@ -221,25 +257,33 @@ mod tests {
             client_final,
             "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="
         );
-        let verified = client.verify_server_final(b"v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=");
+        let verified =
+            client.verify_server_final(b"v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=");
         assert!(verified.is_ok());
     }
 
     #[test]
     fn should_rejectServer_when_signatureIsWrong() {
-        let mut client = ScramClient::with_nonce("", "pencil", ChannelBinding::Unsupported, "rOprNGfwEbeRWgbNEkqO".into());
+        let mut client = ScramClient::with_nonce(
+            "",
+            "pencil",
+            ChannelBinding::Unsupported,
+            "rOprNGfwEbeRWgbNEkqO".into(),
+        );
         client
             .client_final(b"r=rOprNGfwEbeRWgbNEkqOxyz,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096")
             .unwrap();
 
-        let verified = client.verify_server_final(b"v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        let verified =
+            client.verify_server_final(b"v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
 
         assert_eq!(verified.unwrap_err().kind(), ErrorKind::Authentication);
     }
 
     #[test]
     fn should_rejectServer_when_nonceDoesNotExtendClientNonce() {
-        let mut client = ScramClient::with_nonce("", "pencil", ChannelBinding::Unsupported, "abc".into());
+        let mut client =
+            ScramClient::with_nonce("", "pencil", ChannelBinding::Unsupported, "abc".into());
 
         let result = client.client_final(b"r=xyz123,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096");
 
@@ -248,7 +292,8 @@ mod tests {
 
     #[test]
     fn should_rejectServer_when_iterationsTooLow() {
-        let mut client = ScramClient::with_nonce("", "pencil", ChannelBinding::Unsupported, "abc".into());
+        let mut client =
+            ScramClient::with_nonce("", "pencil", ChannelBinding::Unsupported, "abc".into());
 
         let result = client.client_final(b"r=abcdef,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=1");
 
@@ -257,7 +302,12 @@ mod tests {
 
     #[test]
     fn should_useBindingHeader_when_channelBindingActive() {
-        let client = ScramClient::with_nonce("", "p", ChannelBinding::TlsServerEndPoint(vec![1, 2]), "n".into());
+        let client = ScramClient::with_nonce(
+            "",
+            "p",
+            ChannelBinding::TlsServerEndPoint(vec![1, 2]),
+            "n".into(),
+        );
 
         assert_eq!(client.client_first(), b"p=tls-server-end-point,,n=,r=n");
     }

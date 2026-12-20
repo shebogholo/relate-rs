@@ -4,7 +4,7 @@ use bytes::{BufMut, BytesMut};
 use relate_common::Error;
 
 #[cfg(any(feature = "uuid", feature = "serde-json", feature = "rust-decimal"))]
-use super::{encode_mismatch, Encoded, Format, FromSql, SqlValue, ToSql, Type};
+use super::{Encoded, Format, FromSql, SqlValue, ToSql, Type, encode_mismatch};
 
 #[cfg(feature = "uuid")]
 impl<'a> FromSql<'a> for uuid::Uuid {
@@ -34,7 +34,8 @@ impl<'a> FromSql<'a> for serde_json::Value {
         } else {
             raw
         };
-        serde_json::from_slice(text).map_err(|error| value.invalid(&format!("invalid JSON: {error}")))
+        serde_json::from_slice(text)
+            .map_err(|error| value.invalid(&format!("invalid JSON: {error}")))
     }
 }
 
@@ -47,7 +48,8 @@ impl ToSql for serde_json::Value {
             _ => return Err(encode_mismatch("serde_json::Value", ty)),
         }
         let mut writer = out.writer();
-        serde_json::to_writer(&mut writer, self).map_err(|error| Error::encode(format!("cannot serialize JSON: {error}")))?;
+        serde_json::to_writer(&mut writer, self)
+            .map_err(|error| Error::encode(format!("cannot serialize JSON: {error}")))?;
         Ok(Encoded::Value(Format::Binary))
     }
 }

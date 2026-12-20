@@ -1,5 +1,23 @@
 [package]
 name = "relate-pool"
+description = "Connection pool for the relate database drivers that follows each connection's recovery state"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["pool", "database", "postgres", "oracle", "async"]
+categories = ["database", "asynchronous"]
+
+[dependencies]
+relate-common.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+relate-postgres = { workspace = true }
+
+[lints]
+workspace = true

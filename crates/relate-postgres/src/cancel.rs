@@ -20,7 +20,10 @@ impl CancelToken {
         let (mut stream, _) = open_for_cancel(&self.config, &self.endpoint).await?;
         let mut request = BytesMut::new();
         frontend::cancel_request(&mut request, self.key.process_id, &self.key.secret_key)?;
-        stream.write_all(&request).await.map_err(Error::connection_lost)?;
+        stream
+            .write_all(&request)
+            .await
+            .map_err(Error::connection_lost)?;
         stream.flush().await.map_err(Error::connection_lost)?;
         let mut sink = [0u8; 1];
         let _ = stream.read(&mut sink).await;
@@ -49,5 +52,10 @@ pub(crate) async fn send_cancel(connection: &Connection) -> Result<(), Error> {
     let limit = connection.config.recovery_timeout;
     tokio::time::timeout(limit, token.cancel())
         .await
-        .map_err(|_| Error::new(ErrorKind::Timeout, format!("cancel request did not finish within {limit:?}")))?
+        .map_err(|_| {
+            Error::new(
+                ErrorKind::Timeout,
+                format!("cancel request did not finish within {limit:?}"),
+            )
+        })?
 }

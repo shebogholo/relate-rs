@@ -24,7 +24,10 @@ impl Decimal {
 
     pub fn from_parts(is_negative: bool, digits: Vec<u8>, exponent: i32) -> Result<Self, Error> {
         if digits.iter().any(|digit| *digit > 9) {
-            return Err(Error::new(ErrorKind::DataError, "decimal digit out of range 0..=9"));
+            return Err(Error::new(
+                ErrorKind::DataError,
+                "decimal digit out of range 0..=9",
+            ));
         }
         Self::normalized(is_negative, digits, i64::from(exponent))
     }
@@ -39,7 +42,10 @@ impl Decimal {
         }
         let exponent = exponent + trailing as i64;
         if exponent.abs() > MAX_EXPONENT_MAGNITUDE {
-            return Err(Error::new(ErrorKind::DataError, "decimal exponent out of range"));
+            return Err(Error::new(
+                ErrorKind::DataError,
+                "decimal exponent out of range",
+            ));
         }
         Ok(Self {
             is_negative,
@@ -136,7 +142,10 @@ impl fmt::Display for Decimal {
             let integer_len = self.adjusted_exponent();
             if integer_len <= 0 {
                 text.push_str("0.");
-                text.extend(std::iter::repeat_n('0', integer_len.unsigned_abs() as usize));
+                text.extend(std::iter::repeat_n(
+                    '0',
+                    integer_len.unsigned_abs() as usize,
+                ));
                 text.extend(digit_chars);
             } else {
                 for (i, digit) in digit_chars.enumerate() {
@@ -155,7 +164,12 @@ impl FromStr for Decimal {
     type Err = Error;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let invalid = || Error::new(ErrorKind::DataError, format!("invalid decimal literal {input:?}"));
+        let invalid = || {
+            Error::new(
+                ErrorKind::DataError,
+                format!("invalid decimal literal {input:?}"),
+            )
+        };
         let (is_negative, body) = match input.as_bytes().first() {
             Some(b'-') => (true, &input[1..]),
             Some(b'+') => (false, &input[1..]),
@@ -333,7 +347,14 @@ mod tests {
 
     #[test]
     fn should_orderNumerically_when_compared() {
-        let mut values = [dec("10"), dec("-2"), dec("0"), dec("9.99"), dec("-10.5"), dec("0.001")];
+        let mut values = [
+            dec("10"),
+            dec("-2"),
+            dec("0"),
+            dec("9.99"),
+            dec("-10.5"),
+            dec("0.001"),
+        ];
         values.sort();
         let printed: Vec<String> = values.iter().map(ToString::to_string).collect();
         assert_eq!(printed, ["-10.5", "-2", "0", "0.001", "9.99", "10"]);

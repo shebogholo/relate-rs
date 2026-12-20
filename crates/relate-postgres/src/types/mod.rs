@@ -102,7 +102,10 @@ impl Type {
     }
 
     pub fn is_text_like(self) -> bool {
-        matches!(self, Self::TEXT | Self::VARCHAR | Self::BPCHAR | Self::NAME | Self::UNKNOWN)
+        matches!(
+            self,
+            Self::TEXT | Self::VARCHAR | Self::BPCHAR | Self::NAME | Self::UNKNOWN
+        )
     }
 
     pub fn result_format(self) -> Format {
@@ -140,7 +143,12 @@ pub struct SqlValue<'a> {
 
 impl<'a> SqlValue<'a> {
     pub fn new(ty: Type, format: Format, raw: Option<&'a [u8]>, column: &'a str) -> Self {
-        Self { ty, format, raw, column }
+        Self {
+            ty,
+            format,
+            raw,
+            column,
+        }
     }
 
     pub fn ty(&self) -> Type {
@@ -188,7 +196,10 @@ impl<'a> SqlValue<'a> {
     }
 
     pub fn invalid(&self, reason: &str) -> Error {
-        Error::decode(format!("column {:?} of type {}: {reason}", self.column, self.ty))
+        Error::decode(format!(
+            "column {:?} of type {}: {reason}",
+            self.column, self.ty
+        ))
     }
 }
 
@@ -201,7 +212,9 @@ pub trait ToSql: Sync {
 }
 
 pub(crate) fn encode_mismatch(rust_type: &str, ty: Type) -> Error {
-    Error::encode(format!("a {rust_type} cannot be sent as a parameter of type {ty}"))
+    Error::encode(format!(
+        "a {rust_type} cannot be sent as a parameter of type {ty}"
+    ))
 }
 
 impl<'a, T: FromSql<'a>> FromSql<'a> for Option<T> {

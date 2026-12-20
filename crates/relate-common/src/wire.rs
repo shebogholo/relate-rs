@@ -2,9 +2,9 @@ use crate::error::Error;
 
 pub fn patch(buffer: &mut [u8], at: usize, bytes: &[u8]) -> Result<(), Error> {
     let end = at.checked_add(bytes.len());
-    let slot = end
-        .and_then(|end| buffer.get_mut(at..end))
-        .ok_or_else(|| Error::encode(format!("cannot patch {} bytes at offset {at}", bytes.len())))?;
+    let slot = end.and_then(|end| buffer.get_mut(at..end)).ok_or_else(|| {
+        Error::encode(format!("cannot patch {} bytes at offset {at}", bytes.len()))
+    })?;
     slot.copy_from_slice(bytes);
     Ok(())
 }
@@ -42,7 +42,10 @@ impl<'a> Reader<'a> {
             .checked_add(len)
             .filter(|end| *end <= self.data.len())
             .ok_or_else(|| self.truncated(len))?;
-        let slice = self.data.get(self.position..end).ok_or_else(|| self.truncated(len))?;
+        let slice = self
+            .data
+            .get(self.position..end)
+            .ok_or_else(|| self.truncated(len))?;
         self.position = end;
         Ok(slice)
     }
@@ -52,7 +55,10 @@ impl<'a> Reader<'a> {
     }
 
     pub fn peek_u8(&self) -> Result<u8, Error> {
-        self.data.get(self.position).copied().ok_or_else(|| self.truncated(1))
+        self.data
+            .get(self.position)
+            .copied()
+            .ok_or_else(|| self.truncated(1))
     }
 
     pub fn u8(&mut self) -> Result<u8, Error> {

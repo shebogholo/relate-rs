@@ -83,8 +83,14 @@ pub struct Notification {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     Authentication(Authentication),
-    BackendKeyData { process_id: i32, secret_key: Bytes },
-    ParameterStatus { name: String, value: String },
+    BackendKeyData {
+        process_id: i32,
+        secret_key: Bytes,
+    },
+    ParameterStatus {
+        name: String,
+        value: String,
+    },
     ReadyForQuery(TransactionStatus),
     RowDescription(Vec<FieldDescription>),
     DataRow(DataRow),
@@ -104,7 +110,10 @@ pub enum Message {
     CopyBothResponse,
     CopyData(Bytes),
     CopyDone,
-    NegotiateProtocolVersion { newest_minor: i32, unsupported: Vec<String> },
+    NegotiateProtocolVersion {
+        newest_minor: i32,
+        unsupported: Vec<String>,
+    },
 }
 
 pub fn decode(buf: &mut BytesMut, max_message_len: usize) -> Result<Option<Message>, Error> {
@@ -115,7 +124,12 @@ pub fn decode(buf: &mut BytesMut, max_message_len: usize) -> Result<Option<Messa
     let body_len = usize::try_from(declared)
         .ok()
         .and_then(|len| len.checked_sub(LENGTH_FIELD_LEN))
-        .ok_or_else(|| Error::protocol(format!("invalid message length {declared} for tag {:?}", char::from(tag))))?;
+        .ok_or_else(|| {
+            Error::protocol(format!(
+                "invalid message length {declared} for tag {:?}",
+                char::from(tag)
+            ))
+        })?;
     if body_len > max_message_len {
         return Err(Error::protocol(format!(
             "message of {body_len} bytes exceeds the limit of {max_message_len} bytes"
@@ -151,7 +165,9 @@ fn parse(tag: u8, body: Bytes) -> Result<Message, Error> {
         TAG_CLOSE_COMPLETE => Message::CloseComplete,
         TAG_NO_DATA => Message::NoData,
         TAG_PORTAL_SUSPENDED => Message::PortalSuspended,
-        TAG_PARAMETER_DESCRIPTION => Message::ParameterDescription(parse_parameter_description(&mut reader)?),
+        TAG_PARAMETER_DESCRIPTION => {
+            Message::ParameterDescription(parse_parameter_description(&mut reader)?)
+        }
         TAG_EMPTY_QUERY => Message::EmptyQueryResponse,
         TAG_NOTIFICATION => Message::Notification(Notification {
             process_id: reader.i32_be()?,
@@ -181,7 +197,9 @@ fn parse_authentication(body: &Bytes) -> Result<Authentication, Error> {
     Ok(match code {
         AUTH_OK => Authentication::Ok,
         AUTH_CLEARTEXT => Authentication::Cleartext,
-        AUTH_MD5 => Authentication::Md5 { salt: reader.array()? },
+        AUTH_MD5 => Authentication::Md5 {
+            salt: reader.array()?,
+        },
         AUTH_SASL => Authentication::Sasl {
             mechanisms: parse_sasl_mechanisms(&mut reader)?,
         },
@@ -207,7 +225,9 @@ fn parse_backend_key(body: &Bytes) -> Result<Message, Error> {
     let process_id = reader.i32_be()?;
     let key_len = reader.remaining();
     if key_len == 0 || key_len > MAX_BACKEND_KEY_LEN {
-        return Err(Error::protocol(format!("backend key of {key_len} bytes is out of range")));
+        return Err(Error::protocol(format!(
+            "backend key of {key_len} bytes is out of range"
+        )));
     }
     Ok(Message::BackendKeyData {
         process_id,
@@ -220,7 +240,9 @@ fn parse_transaction_status(status: u8) -> Result<TransactionStatus, Error> {
         b'I' => Ok(TransactionStatus::Idle),
         b'T' => Ok(TransactionStatus::InTransaction),
         b'E' => Ok(TransactionStatus::Failed),
-        other => Err(Error::protocol(format!("unknown transaction status {other}"))),
+        other => Err(Error::protocol(format!(
+            "unknown transaction status {other}"
+        ))),
     }
 }
 
@@ -264,7 +286,8 @@ fn parse_data_row(body: Bytes) -> Result<DataRow, Error> {
             ranges.push(None);
             continue;
         }
-        let len = usize::try_from(len).map_err(|_| Error::protocol(format!("invalid value length {len}")))?;
+        let len = usize::try_from(len)
+            .map_err(|_| Error::protocol(format!("invalid value length {len}")))?;
         let start = reader.position();
         reader.skip(len)?;
         ranges.push(Some((start, len)));
@@ -364,7 +387,10 @@ mod tests {
 
         let decoded = decode(&mut buf, LIMIT).unwrap();
 
-        assert_eq!(decoded, Some(Message::ReadyForQuery(TransactionStatus::InTransaction)));
+        assert_eq!(
+            decoded,
+            Some(Message::ReadyForQuery(TransactionStatus::InTransaction))
+        );
         assert!(buf.is_empty());
     }
 
@@ -379,7 +405,10 @@ mod tests {
 
         assert_eq!(error.code, "23505");
         assert_eq!(error.message, "duplicate key");
-        assert_eq!(error.detail.as_deref(), Some("Key (id)=(1) already exists."));
+        assert_eq!(
+            error.detail.as_deref(),
+            Some("Key (id)=(1) already exists.")
+        );
         assert_eq!(error.constraint.as_deref(), Some("animals_pkey"));
         assert_eq!(error.table.as_deref(), Some("animals"));
     }

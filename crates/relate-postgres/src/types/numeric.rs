@@ -45,8 +45,10 @@ pub(crate) fn decode_numeric(value: &SqlValue<'_>, raw: &[u8]) -> Result<Decimal
         ]);
     }
     let exponent = (weight - i64::from(group_count) + 1) * DIGITS_PER_GROUP;
-    let exponent = i32::try_from(exponent).map_err(|_| value.invalid("numeric exponent is out of range"))?;
-    Decimal::from_parts(is_negative, digits, exponent).map_err(|error| value.invalid(error.message()))
+    let exponent =
+        i32::try_from(exponent).map_err(|_| value.invalid("numeric exponent is out of range"))?;
+    Decimal::from_parts(is_negative, digits, exponent)
+        .map_err(|error| value.invalid(error.message()))
 }
 
 pub(crate) fn encode_numeric(decimal: &Decimal, out: &mut BytesMut) -> Result<(), Error> {
@@ -71,18 +73,32 @@ pub(crate) fn encode_numeric(decimal: &Decimal, out: &mut BytesMut) -> Result<()
             *group += u16::from(*digit) * 10u16.pow(place);
         }
     }
-    let weight = i16::try_from(weight)
-        .map_err(|_| Error::encode(format!("decimal {decimal} is outside the range of PostgreSQL numeric")))?;
+    let weight = i16::try_from(weight).map_err(|_| {
+        Error::encode(format!(
+            "decimal {decimal} is outside the range of PostgreSQL numeric"
+        ))
+    })?;
     let count = u16::try_from(group_count)
         .ok()
         .filter(|count| *count <= i16::MAX as u16)
-        .ok_or_else(|| Error::encode(format!("decimal {decimal} has too many digits for PostgreSQL numeric")))?;
-    let scale = u16::try_from(decimal.scale())
-        .map_err(|_| Error::encode(format!("decimal {decimal} has too large a scale for PostgreSQL numeric")))?;
+        .ok_or_else(|| {
+            Error::encode(format!(
+                "decimal {decimal} has too many digits for PostgreSQL numeric"
+            ))
+        })?;
+    let scale = u16::try_from(decimal.scale()).map_err(|_| {
+        Error::encode(format!(
+            "decimal {decimal} has too large a scale for PostgreSQL numeric"
+        ))
+    })?;
     out.reserve(HEADER_LEN + group_count * 2);
     out.put_u16(count);
     out.put_i16(weight);
-    out.put_u16(if decimal.is_negative() { SIGN_NEGATIVE } else { SIGN_POSITIVE });
+    out.put_u16(if decimal.is_negative() {
+        SIGN_NEGATIVE
+    } else {
+        SIGN_POSITIVE
+    });
     out.put_u16(scale);
     for group in groups {
         out.put_u16(group);
@@ -110,12 +126,26 @@ mod tests {
 
         encode_numeric(&decimal, &mut out).unwrap();
 
-        assert_eq!(&out[..], &[0, 3, 0, 1, 0, 0, 0, 3, 0, 1, 0x09, 0x29, 0x1a, 0x7c]);
+        assert_eq!(
+            &out[..],
+            &[0, 3, 0, 1, 0, 0, 0, 3, 0, 1, 0x09, 0x29, 0x1a, 0x7c]
+        );
     }
 
     #[test]
     fn should_roundTrip_when_valuesAreEdgeCases() {
-        for text in ["0", "1", "-1", "10000", "0.0001", "0.00001", "123456789012345678901234567890.123456789", "-9999.9999", "1e100", "1e-100"] {
+        for text in [
+            "0",
+            "1",
+            "-1",
+            "10000",
+            "0.0001",
+            "0.00001",
+            "123456789012345678901234567890.123456789",
+            "-9999.9999",
+            "1e100",
+            "1e-100",
+        ] {
             assert_eq!(round_trip(text), text.parse::<Decimal>().unwrap(), "{text}");
         }
     }

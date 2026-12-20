@@ -38,7 +38,10 @@ impl Connection {
         self.begin_with(BEGIN).await
     }
 
-    pub async fn begin_with_isolation(&mut self, level: IsolationLevel) -> Result<Transaction<'_>, Error> {
+    pub async fn begin_with_isolation(
+        &mut self,
+        level: IsolationLevel,
+    ) -> Result<Transaction<'_>, Error> {
         self.begin_with(level.sql()).await
     }
 
@@ -66,7 +69,9 @@ impl Transaction<'_> {
         let depth = self.depth + 1;
         let name = format!("relate_sp{depth}");
         self.connection.prepare_for_call().await?;
-        self.connection.simple_exchange(&format!("SAVEPOINT {name}")).await?;
+        self.connection
+            .simple_exchange(&format!("SAVEPOINT {name}"))
+            .await?;
         Ok(Transaction {
             connection: &mut *self.connection,
             savepoint: Some(name),
@@ -133,7 +138,10 @@ impl Drop for Transaction<'_> {
         }
         tracing::debug!(target: "relate::postgres", depth = self.depth, "transaction dropped without commit; rollback deferred to the next call");
         let sql = rollback_sql(self.savepoint.as_deref());
-        let pending = match (self.savepoint.is_some(), self.connection.pending_rollback.take()) {
+        let pending = match (
+            self.savepoint.is_some(),
+            self.connection.pending_rollback.take(),
+        ) {
             (false, _) => ROLLBACK.to_owned(),
             (true, Some(deeper)) => format!("{deeper}; {sql}"),
             (true, None) => sql,

@@ -1,5 +1,13 @@
 #![forbid(unsafe_code)]
-#![cfg_attr(test, allow(non_snake_case, clippy::unwrap_used, clippy::indexing_slicing, clippy::panic))]
+#![cfg_attr(
+    test,
+    allow(
+        non_snake_case,
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )
+)]
 #![doc = include_str!("../README.md")]
 
 mod call;
@@ -26,7 +34,9 @@ pub use copy::{CopyIn, CopyOut};
 pub use pipeline::{Pipeline, QueryResult};
 pub use proto::backend::{Notification, TransactionStatus};
 pub use query::Params;
-pub use relate_common::{ConnectionState, DatabaseError, Decimal, Error, ErrorKind, Interval, Result, Secret};
+pub use relate_common::{
+    ConnectionState, DatabaseError, Decimal, Error, ErrorKind, Interval, Result, Secret,
+};
 #[cfg(feature = "tls")]
 pub use relate_common::{TlsConfig, TlsMode};
 pub use row::{Column, Row, RowIndex};

@@ -1,0 +1,29 @@
+[package]
+name = "relate-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bytes = "1.12"
+relate-postgres = { path = "../crates/relate-postgres", default-features = false }
+
+[workspace]
+
+[[bin]]
+name = "postgres_messages"
+path = "fuzz_targets/postgres_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "postgres_values"
+path = "fuzz_targets/postgres_values.rs"
+test = false
+doc = false
+bench = false

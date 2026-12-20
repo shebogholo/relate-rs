@@ -187,7 +187,11 @@ impl Connection {
         self.call(sql, params, Shape::One, one)
     }
 
-    pub fn query_opt<'c, 'p>(&'c mut self, sql: &'p str, params: Params<'p>) -> Call<'c, 'p, Option<Row>> {
+    pub fn query_opt<'c, 'p>(
+        &'c mut self,
+        sql: &'p str,
+        params: Params<'p>,
+    ) -> Call<'c, 'p, Option<Row>> {
         self.call(sql, params, Shape::Optional, optional)
     }
 
@@ -204,7 +208,10 @@ mod tests {
     fn should_extractFirstKeyword_when_namingOperation() {
         assert_eq!(operation_name("  SELECT 1"), "SELECT");
         assert_eq!(operation_name("(select 1) union (select 2)"), "select");
-        assert_eq!(operation_name("WITH x AS (SELECT 1) SELECT * FROM x"), "WITH");
+        assert_eq!(
+            operation_name("WITH x AS (SELECT 1) SELECT * FROM x"),
+            "WITH"
+        );
         assert_eq!(operation_name(""), "");
     }
 }

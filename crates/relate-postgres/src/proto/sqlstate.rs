@@ -34,7 +34,10 @@ fn kind_for_class(code: &str) -> ErrorKind {
 }
 
 fn is_undefined_object(code: &str) -> bool {
-    matches!(code, "42P01" | "42703" | "42883" | "42704" | "42P02" | "3F000" | "42P03")
+    matches!(
+        code,
+        "42P01" | "42703" | "42883" | "42704" | "42P02" | "3F000" | "42P03"
+    )
 }
 
 #[cfg(test)]
