@@ -133,6 +133,7 @@ impl Connection {
     }
 
     pub(crate) async fn run(&mut self, sql: &str, params: Params<'_>) -> Result<Outcome, Error> {
+        self.is_cancel_conclusive = !can_commit_by_itself(sql);
         self.prepare_for_call().await?;
         let statement = self.prepare_cached(sql).await?;
         match self.execute_statement(&statement, params).await {
@@ -220,6 +221,15 @@ impl Connection {
     }
 }
 
+const SELF_COMMITTING_KEYWORDS: &[&str] = &["CALL", "DO", "COMMIT", "END", "PREPARE"];
+
+fn can_commit_by_itself(sql: &str) -> bool {
+    let keyword = crate::call::operation_name(sql);
+    SELF_COMMITTING_KEYWORDS
+        .iter()
+        .any(|candidate| keyword.eq_ignore_ascii_case(candidate))
+}
+
 pub(crate) fn affected_rows(tag: &str) -> u64 {
     tag.rsplit(' ')
         .next()
@@ -230,6 +240,14 @@ pub(crate) fn affected_rows(tag: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_treatProceduresAsSelfCommitting_when_classifyingCancel() {
+        assert!(can_commit_by_itself("CALL transfer(1, 2)"));
+        assert!(can_commit_by_itself("  do $$ begin perform 1; end $$"));
+        assert!(!can_commit_by_itself("UPDATE accounts SET balance = 0"));
+        assert!(!can_commit_by_itself("SELECT pg_sleep(1)"));
+    }
 
     #[test]
     fn should_parseCount_when_tagHasRowCount() {

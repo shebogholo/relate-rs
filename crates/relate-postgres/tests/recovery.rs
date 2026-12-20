@@ -365,3 +365,38 @@ async fn should_skipQueuedRollback_when_transactionEndedManually() {
     assert_eq!(row.get::<i32>(0).unwrap(), 1);
     assert_eq!(conn.state(), ConnectionState::Ready);
 }
+
+#[tokio::test]
+async fn should_reportUnknownOutcome_when_cancelledProcedureCommittedFirst() {
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
+    let table = common::unique_name("proc_effect");
+    let procedure = common::unique_name("commit_then_sleep");
+    conn.batch_execute(&format!(
+        "CREATE TABLE {table} (id int);
+         CREATE PROCEDURE {procedure}() LANGUAGE plpgsql AS $$
+         BEGIN INSERT INTO {table} VALUES (1); COMMIT; PERFORM pg_sleep(5); END $$"
+    ))
+    .await
+    .unwrap();
+
+    let error = conn
+        .execute(&format!("CALL {procedure}()"), &[])
+        .timeout(Duration::from_millis(500))
+        .await
+        .unwrap_err();
+    let committed: i64 = conn
+        .query_one(&format!("SELECT count(*)::int8 FROM {table}"), &[])
+        .await
+        .unwrap()
+        .get(0)
+        .unwrap();
+
+    assert_eq!(error.kind(), ErrorKind::Timeout);
+    assert!(error.is_outcome_unknown(), "{error:?}");
+    assert_eq!(committed, 1);
+    conn.batch_execute(&format!("DROP PROCEDURE {procedure}; DROP TABLE {table}"))
+        .await
+        .unwrap();
+}

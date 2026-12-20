@@ -235,7 +235,8 @@ impl Error {
 
     pub fn is_outcome_unknown(&self) -> bool {
         self.0.is_outcome_unknown
-            || (self.0.kind == ErrorKind::ConnectionLost && self.0.may_have_reached_server)
+            || (matches!(self.0.kind, ErrorKind::ConnectionLost | ErrorKind::Protocol)
+                && self.0.may_have_reached_server)
     }
 
     pub fn is_retryable(&self) -> bool {
@@ -333,6 +334,7 @@ mod tests {
         assert!(!before_send.is_outcome_unknown());
         assert!(timeout.is_outcome_unknown());
         assert!(!Error::new(ErrorKind::Timeout, "slow").is_outcome_unknown());
+        assert!(Error::protocol("garbled reply").is_outcome_unknown());
     }
 
     #[test]

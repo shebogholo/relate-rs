@@ -101,6 +101,7 @@ async fn connect_one(config: Arc<Config>, host: Host, port: u16) -> Result<Conne
         protocol_minor: REQUESTED_MINOR_VERSION,
         message_limit: STARTUP_MESSAGE_LIMIT,
         was_cancel_confirmed: false,
+        is_cancel_conclusive: false,
     };
     connection.startup().await?;
     Ok(connection)

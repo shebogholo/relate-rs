@@ -66,6 +66,7 @@ pub struct Connection {
     pub(crate) protocol_minor: i32,
     pub(crate) message_limit: usize,
     pub(crate) was_cancel_confirmed: bool,
+    pub(crate) is_cancel_conclusive: bool,
 }
 
 impl fmt::Debug for Connection {
@@ -462,7 +463,9 @@ impl Connection {
     pub(crate) async fn timed_out(&mut self, limit: Duration) -> Error {
         tracing::debug!(target: "relate::postgres", timeout = ?limit, "call timed out; cancelling on the server");
         let recovered = self.recover().await;
-        let is_cancel_confirmed = recovered.is_ok() && self.was_cancel_confirmed;
+        let is_cancel_confirmed =
+            recovered.is_ok() && self.was_cancel_confirmed && self.is_cancel_conclusive;
+        self.is_cancel_conclusive = false;
         let message = if is_cancel_confirmed {
             format!(
                 "call did not finish within {limit:?}; the server confirmed it was cancelled, so it had no effect"
