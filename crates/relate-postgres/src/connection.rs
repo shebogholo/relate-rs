@@ -362,7 +362,7 @@ impl Connection {
         let Some(sql) = self.pending_rollback.take() else {
             return Ok(());
         };
-        if self.transaction == TransactionStatus::Idle && sql == crate::transaction::ROLLBACK {
+        if self.transaction == TransactionStatus::Idle {
             return Ok(());
         }
         self.simple_exchange(&sql).await.map(|_| ())

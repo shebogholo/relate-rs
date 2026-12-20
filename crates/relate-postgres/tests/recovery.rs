@@ -343,3 +343,20 @@ async fn should_cancelFromAnotherTask_when_usingCancelToken() {
     assert!(error.is_connection_usable());
     conn.query_one("SELECT 1", &[]).await.unwrap();
 }
+
+#[tokio::test]
+async fn should_skipQueuedRollback_when_transactionEndedManually() {
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
+
+    {
+        let mut outer = conn.begin().await.unwrap();
+        let mut inner = outer.begin().await.unwrap();
+        inner.batch_execute("COMMIT").await.unwrap();
+    }
+    let row = conn.query_one("SELECT 1", &[]).await.unwrap();
+
+    assert_eq!(row.get::<i32>(0).unwrap(), 1);
+    assert_eq!(conn.state(), ConnectionState::Ready);
+}
