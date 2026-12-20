@@ -11,6 +11,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 bytes = "1.12"
 relate-postgres = { path = "../crates/relate-postgres", default-features = false }
+relate-oracle = { path = "../crates/relate-oracle", default-features = false }
 
 [workspace]
 
@@ -24,6 +25,27 @@ bench = false
 [[bin]]
 name = "postgres_values"
 path = "fuzz_targets/postgres_values.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oracle_packets"
+path = "fuzz_targets/oracle_packets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oracle_messages"
+path = "fuzz_targets/oracle_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oracle_values"
+path = "fuzz_targets/oracle_values.rs"
 test = false
 doc = false
 bench = false

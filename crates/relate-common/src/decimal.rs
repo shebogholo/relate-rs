@@ -250,7 +250,7 @@ macro_rules! signed_conversions {
             fn try_from(value: &Decimal) -> Result<Self, Self::Error> {
                 let magnitude = value.to_u128_magnitude().ok_or_else(|| value.out_of_range(stringify!($ty)))?;
                 let converted = if value.is_negative {
-                    i128::try_from(magnitude).ok().and_then(|m| <$ty>::try_from(-m).ok())
+                    0i128.checked_sub_unsigned(magnitude).and_then(|m| <$ty>::try_from(m).ok())
                 } else {
                     <$ty>::try_from(magnitude).ok()
                 };
@@ -343,6 +343,25 @@ mod tests {
         assert!(i64::try_from(&dec("1.5")).is_err());
         assert!(u32::try_from(&dec("-1")).is_err());
         assert_eq!(i128::try_from(&dec("1e30")).ok(), Some(10i128.pow(30)));
+    }
+
+    #[test]
+    fn should_convertExtremes_when_valueIsIntegerBoundary() {
+        assert_eq!(
+            i128::try_from(&Decimal::from(i128::MIN)).ok(),
+            Some(i128::MIN)
+        );
+        assert_eq!(
+            i128::try_from(&Decimal::from(i128::MAX)).ok(),
+            Some(i128::MAX)
+        );
+        assert_eq!(i64::try_from(&Decimal::from(i64::MIN)).ok(), Some(i64::MIN));
+        assert_eq!(
+            u128::try_from(&Decimal::from(u128::MAX)).ok(),
+            Some(u128::MAX)
+        );
+        assert!(i128::try_from(&dec("-170141183460469231731687303715884105729")).is_err());
+        assert!(u128::try_from(&dec("340282366920938463463374607431768211456")).is_err());
     }
 
     #[test]

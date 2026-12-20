@@ -19,7 +19,14 @@ wait_for() {
 
 up() {
   "$root/scripts/make-test-certs.sh" "$certs" >/dev/null
-  docker rm -f relate-pg relate-pg-tls relate-ora >/dev/null 2>&1 || true
+  docker rm -f relate-pg relate-pg-tls relate-pg-password relate-pg-md5 relate-ora >/dev/null 2>&1 || true
+  docker run -d --name relate-pg-password -p 55433:5432 \
+    -e POSTGRES_USER=relate -e POSTGRES_PASSWORD=relate -e POSTGRES_DB=relate \
+    -e POSTGRES_HOST_AUTH_METHOD=password "postgres:${pg_version}-alpine" >/dev/null
+  docker run -d --name relate-pg-md5 -p 55434:5432 \
+    -e POSTGRES_USER=relate -e POSTGRES_PASSWORD=relate -e POSTGRES_DB=relate \
+    -e POSTGRES_HOST_AUTH_METHOD=md5 -e POSTGRES_INITDB_ARGS=--auth-host=md5 \
+    "postgres:${pg_version}-alpine" -c password_encryption=md5 >/dev/null
   docker run -d --name relate-pg -p 55417:5432 \
     -e POSTGRES_USER=relate -e POSTGRES_PASSWORD=relate -e POSTGRES_DB=relate \
     "postgres:${pg_version}-alpine" >/dev/null
@@ -34,6 +41,8 @@ up() {
   fi
   wait_for relate-pg "ready to accept connections" 60
   wait_for relate-pg-tls "ready to accept connections" 60
+  wait_for relate-pg-password "ready to accept connections" 60
+  wait_for relate-pg-md5 "ready to accept connections" 60
   if [ "${SKIP_ORACLE:-0}" != "1" ]; then
     wait_for relate-ora "DATABASE IS READY TO USE" 600
   fi
@@ -41,7 +50,7 @@ up() {
 }
 
 down() {
-  docker rm -f relate-pg relate-pg-tls relate-ora >/dev/null 2>&1 || true
+  docker rm -f relate-pg relate-pg-tls relate-pg-password relate-pg-md5 relate-ora >/dev/null 2>&1 || true
 }
 
 case "${1:-up}" in

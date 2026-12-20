@@ -21,6 +21,17 @@ struct Counters {
     closes: AtomicUsize,
     fail_connect: AtomicUsize,
     fail_reset: AtomicUsize,
+    connect_delay_ms: AtomicUsize,
+    recover_delay_ms: AtomicUsize,
+    ping_delay_ms: AtomicUsize,
+    degrade_idle: AtomicUsize,
+}
+
+async fn pause(ms: &AtomicUsize) {
+    let delay = ms.load(Ordering::SeqCst);
+    if delay > 0 {
+        tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -40,6 +51,7 @@ impl PoolableConnection for Fake {
     type Config = FakeConfig;
 
     async fn connect(config: &FakeConfig) -> Result<Self, Error> {
+        pause(&config.counters.connect_delay_ms).await;
         if config.counters.fail_connect.load(Ordering::SeqCst) > 0 {
             return Err(Error::new(ErrorKind::Connect, "refused").with_reached_server(false));
         }
@@ -53,6 +65,11 @@ impl PoolableConnection for Fake {
     }
 
     fn state(&self) -> ConnectionState {
+        if self.state == ConnectionState::Ready
+            && self.counters.degrade_idle.load(Ordering::SeqCst) > 0
+        {
+            return ConnectionState::NeedsRecovery;
+        }
         self.state
     }
 
@@ -62,12 +79,15 @@ impl PoolableConnection for Fake {
 
     async fn recover(&mut self) -> Result<(), Error> {
         self.counters.recovers.fetch_add(1, Ordering::SeqCst);
+        pause(&self.counters.recover_delay_ms).await;
+        self.counters.degrade_idle.store(0, Ordering::SeqCst);
         self.state = ConnectionState::Ready;
         Ok(())
     }
 
     async fn ping(&mut self) -> Result<(), Error> {
         self.counters.pings.fetch_add(1, Ordering::SeqCst);
+        pause(&self.counters.ping_delay_ms).await;
         Ok(())
     }
 
@@ -371,4 +391,79 @@ async fn should_reportEvents_when_metricsConfigured() {
         *recorder.discards.lock().unwrap(),
         vec![DiscardReason::Closed]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_restoreSize_when_acquireCancelledDuringConnect() {
+    let (pool, counters) = pool(2);
+    counters.connect_delay_ms.store(500, Ordering::SeqCst);
+
+    let cancelled = tokio::time::timeout(Duration::from_millis(10), pool.acquire()).await;
+    counters.connect_delay_ms.store(0, Ordering::SeqCst);
+    let next = pool.acquire().await;
+
+    assert!(cancelled.is_err());
+    assert!(next.is_ok());
+    assert_eq!(pool.status().size, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_closeCandidate_when_acquireCancelledDuringRecovery() {
+    let (pool, counters) = pool(2);
+    drop(pool.acquire().await.unwrap());
+    counters.degrade_idle.store(1, Ordering::SeqCst);
+    counters.recover_delay_ms.store(500, Ordering::SeqCst);
+
+    let cancelled = tokio::time::timeout(Duration::from_millis(10), pool.acquire()).await;
+    settle().await;
+
+    assert!(cancelled.is_err());
+    assert_eq!(pool.status().size, 0);
+    assert_eq!(counters.closes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_closeCandidate_when_acquireCancelledDuringPing() {
+    let config = FakeConfig::default();
+    let counters = config.counters.clone();
+    let pool = Pool::<Fake>::builder(config)
+        .max_size(2)
+        .health_check_after(Duration::ZERO)
+        .build()
+        .unwrap();
+    drop(pool.acquire().await.unwrap());
+    counters.ping_delay_ms.store(500, Ordering::SeqCst);
+
+    let cancelled = tokio::time::timeout(Duration::from_millis(10), pool.acquire()).await;
+    settle().await;
+    counters.ping_delay_ms.store(0, Ordering::SeqCst);
+    let next = pool.acquire().await;
+
+    assert!(cancelled.is_err());
+    assert!(next.is_ok());
+    assert_eq!(pool.status().size, 1);
+    assert_eq!(counters.closes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_neverExceedMaxSize_when_manyAcquiresCancelled() {
+    let (pool, counters) = pool(3);
+    counters.connect_delay_ms.store(50, Ordering::SeqCst);
+
+    for _ in 0..20 {
+        let _ = tokio::time::timeout(Duration::from_millis(5), pool.acquire()).await;
+    }
+    counters.connect_delay_ms.store(0, Ordering::SeqCst);
+    let held: Vec<_> = futures_join(&pool, 3).await;
+
+    assert_eq!(held.len(), 3);
+    assert_eq!(pool.status().size, 3);
+}
+
+async fn futures_join(pool: &Pool<Fake>, count: usize) -> Vec<relate_pool::PooledConnection<Fake>> {
+    let mut held = Vec::new();
+    for _ in 0..count {
+        held.push(pool.acquire().await.unwrap());
+    }
+    held
 }

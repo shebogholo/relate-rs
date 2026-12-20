@@ -24,7 +24,7 @@ They are built for systems where a wrong answer costs money:
 - **Transactions are explicit.** A transaction dropped without commit is
   rolled back before the connection is used again.
 - `#![forbid(unsafe_code)]`, TLS verified by default for remote hosts,
-  passwords wiped from memory and never printed.
+  passwords wiped from memory after use and never printed.
 
 ## Crates
 
@@ -82,7 +82,7 @@ statement cache; streaming with `query_stream`; `COPY` in and out;
 
 ## Oracle
 
-See [`relate-oracle`](crates/relate-oracle/README.md). Oracle Database 19c,
+See [`relate-oracle`](https://github.com/shebogholo/relate-rs/blob/main/crates/relate-oracle/README.md). Oracle Database 19c,
 21c and 23ai over TCP or TLS. Native Network Encryption is not supported; use
 TLS.
 
@@ -107,7 +107,11 @@ the server.
   verification (`TlsMode::VerifyFull`). Local hosts default to
   `TlsMode::Prefer`. The mode that skips verification is named
   `TlsMode::Insecure`.
-- Passwords are held in `Secret`, wiped on drop and printed as `***`.
+- Passwords are held in `Secret`, wiped on drop and printed as `***`. The
+  driver's own copies made during authentication (protocol messages, SCRAM
+  keys, MD5 digests in hex) are wiped after use. Copies outside the driver's
+  control are not: TLS library buffers, kernel socket buffers, and any
+  `String` your code builds before calling `Config::password`.
 - SQL text is logged only with `log_statements` enabled; bind values are never
   logged. Server error messages are logged as received and can contain data
   values.
@@ -115,7 +119,7 @@ the server.
   `ring` provider, which contains C and assembly. A build without TLS is pure
   Rust.
 
-Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+Report vulnerabilities as described in [SECURITY.md](https://github.com/shebogholo/relate-rs/blob/main/SECURITY.md).
 
 ## Minimum Rust version
 
@@ -123,8 +127,8 @@ Rust 1.85 (edition 2024). Raised only in minor releases.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option. See [NOTICE](NOTICE).
+Licensed under either of [Apache License, Version 2.0](https://github.com/shebogholo/relate-rs/blob/main/LICENSE-APACHE) or
+[MIT license](https://github.com/shebogholo/relate-rs/blob/main/LICENSE-MIT) at your option. See [NOTICE](https://github.com/shebogholo/relate-rs/blob/main/NOTICE).
 
 Not affiliated with Oracle Corporation or the PostgreSQL Global Development
 Group. Oracle is a registered trademark of Oracle and/or its affiliates.

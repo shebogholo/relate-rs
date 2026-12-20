@@ -5,8 +5,8 @@ use super::numeric::{decode_numeric, encode_numeric};
 use super::{Encoded, Format, FromSql, SqlValue, ToSql, Type, encode_mismatch, fixed};
 
 const INTEGER_TYPES: &[Type] = &[Type::INT2, Type::INT4, Type::INT8, Type::OID];
-const MAX_EXACT_F64_INTEGER: i128 = 1 << 53;
-const MAX_EXACT_F32_INTEGER: i128 = 1 << 24;
+const MAX_EXACT_F64_INTEGER: u128 = 1 << 53;
+const MAX_EXACT_F32_INTEGER: u128 = 1 << 24;
 const BINARY: Encoded = Encoded::Value(Format::Binary);
 const NANOS_PER_MICRO: i64 = 1_000;
 
@@ -63,8 +63,8 @@ fn encode_integer(
         Type::INT8 => out.put_i64(i64::try_from(value).map_err(|_| out_of_range())?),
         Type::OID => out.put_u32(u32::try_from(value).map_err(|_| out_of_range())?),
         Type::NUMERIC => encode_numeric(&Decimal::from(value), out)?,
-        Type::FLOAT8 if value.abs() <= MAX_EXACT_F64_INTEGER => out.put_f64(value as f64),
-        Type::FLOAT4 if value.abs() <= MAX_EXACT_F32_INTEGER => out.put_f32(value as f32),
+        Type::FLOAT8 if value.unsigned_abs() <= MAX_EXACT_F64_INTEGER => out.put_f64(value as f64),
+        Type::FLOAT4 if value.unsigned_abs() <= MAX_EXACT_F32_INTEGER => out.put_f32(value as f32),
         Type::FLOAT8 | Type::FLOAT4 => return Err(out_of_range()),
         _ => return Err(encode_mismatch(rust_type, ty)),
     }
@@ -323,5 +323,49 @@ impl ToSql for Decimal {
             }
             _ => Err(encode_mismatch("Decimal", ty)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_refuseWithoutOverflow_when_minimumI128SentAsFloat() {
+        let mut out = BytesMut::new();
+
+        let as_double = i128::MIN.to_sql(Type::FLOAT8, &mut out);
+        let as_real = i128::MIN.to_sql(Type::FLOAT4, &mut out);
+
+        assert!(as_double.is_err());
+        assert!(as_real.is_err());
+    }
+
+    #[test]
+    fn should_encodeExactly_when_integerFitsFloat() {
+        let mut out = BytesMut::new();
+
+        (-(1i128 << 53)).to_sql(Type::FLOAT8, &mut out).unwrap();
+
+        assert_eq!(
+            f64::from_be_bytes(out[..].try_into().unwrap()),
+            -(2f64.powi(53))
+        );
+    }
+
+    #[test]
+    fn should_roundTripMinimum_when_i128SentAsNumeric() {
+        let mut out = BytesMut::new();
+
+        i128::MIN.to_sql(Type::NUMERIC, &mut out).unwrap();
+        let decoded = i128::from_sql(SqlValue::new(
+            Type::NUMERIC,
+            Format::Binary,
+            Some(&out),
+            "n",
+        ))
+        .unwrap();
+
+        assert_eq!(decoded, i128::MIN);
     }
 }

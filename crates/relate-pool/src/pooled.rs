@@ -7,7 +7,7 @@ use relate_common::{ConnectionState, PoolableConnection};
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::metrics::DiscardReason;
-use crate::{Idle, Inner};
+use crate::{Candidate, Idle, Inner};
 
 pub struct PooledConnection<C: PoolableConnection> {
     idle: Option<Idle<C>>,
@@ -112,24 +112,27 @@ impl<C: PoolableConnection> Drop for PooledConnection<C> {
 
 fn reset_in_background<C: PoolableConnection>(
     inner: Arc<Inner<C>>,
-    mut idle: Idle<C>,
+    idle: Idle<C>,
     permit: Option<OwnedSemaphorePermit>,
 ) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         inner.discard(idle.connection, DiscardReason::ResetFailed);
         return;
     };
+    let mut candidate = Candidate::new(idle, inner.clone());
     handle.spawn(async move {
         let limit = inner.options.recovery_timeout;
-        let outcome = tokio::time::timeout(limit, idle.connection.reset()).await;
-        let is_success = matches!(outcome, Ok(Ok(())));
+        let outcome = tokio::time::timeout(limit, candidate.connection_mut().reset()).await;
+        let is_success = matches!(outcome, Ok(Ok(()))) && candidate.connection_mut().state() == ConnectionState::Ready;
         inner.metrics(|m| m.on_recovery(is_success));
-        if is_success && idle.connection.state() == ConnectionState::Ready {
+        if is_success {
+            let mut idle = candidate.keep();
             idle.idle_since = Instant::now();
             inner.return_idle(idle);
         } else {
             tracing::debug!(target: "relate::pool", "connection reset on checkin failed; discarding it");
-            inner.discard(idle.connection, DiscardReason::ResetFailed);
+            inner.metrics(|m| m.on_discard(DiscardReason::ResetFailed));
+            drop(candidate);
         }
         drop(permit);
     });

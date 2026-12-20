@@ -177,38 +177,32 @@ impl<C: PoolableConnection> Pool<C> {
         }
     }
 
-    async fn make_ready(
-        &self,
-        mut idle: Idle<C>,
-        deadline: Instant,
-    ) -> Result<Idle<C>, DiscardReason> {
-        match idle.connection.state() {
+    async fn make_ready(&self, idle: Idle<C>, deadline: Instant) -> Result<Idle<C>, DiscardReason> {
+        let mut candidate = Candidate::new(idle, self.inner.clone());
+        let connection = candidate.connection_mut();
+        match connection.state() {
             ConnectionState::Ready => {}
             ConnectionState::NeedsRecovery => {
-                let recovered = self
-                    .inner
-                    .bounded(deadline, idle.connection.recover())
-                    .await;
+                let recovered = self.inner.bounded(deadline, connection.recover()).await;
                 self.inner.metrics(|m| m.on_recovery(recovered.is_ok()));
                 if let Err(error) = recovered {
                     tracing::debug!(target: "relate::pool", error = %error, "discarding connection that failed recovery");
-                    self.inner.forget(idle.connection);
                     return Err(DiscardReason::RecoveryFailed);
                 }
             }
-            _ => {
-                self.inner.forget(idle.connection);
-                return Err(DiscardReason::Closed);
-            }
+            _ => return Err(DiscardReason::Closed),
         }
-        if idle.idle_since.elapsed() >= self.inner.options.health_check_after {
-            if let Err(error) = self.inner.bounded(deadline, idle.connection.ping()).await {
+        if candidate.idle_for() >= self.inner.options.health_check_after {
+            let pinged = self
+                .inner
+                .bounded(deadline, candidate.connection_mut().ping())
+                .await;
+            if let Err(error) = pinged {
                 tracing::debug!(target: "relate::pool", error = %error, "discarding connection that failed its health check");
-                self.inner.forget(idle.connection);
                 return Err(DiscardReason::HealthCheckFailed);
             }
         }
-        Ok(idle)
+        Ok(candidate.keep())
     }
 
     async fn open_new(
@@ -300,7 +294,7 @@ impl<C: PoolableConnection> Inner<C> {
     }
 
     async fn open(&self, deadline: Instant) -> Result<Idle<C>, Error> {
-        self.lock().size += 1;
+        let reservation = SizeReservation::new(self);
         let limit = deadline.saturating_duration_since(Instant::now());
         let outcome = tokio::time::timeout(limit, C::connect(&self.config)).await;
         let result = match outcome {
@@ -313,6 +307,7 @@ impl<C: PoolableConnection> Inner<C> {
         };
         match result {
             Ok(connection) => {
+                reservation.keep();
                 self.metrics(|m| m.on_connect());
                 let now = Instant::now();
                 Ok(Idle {
@@ -323,9 +318,7 @@ impl<C: PoolableConnection> Inner<C> {
                 })
             }
             Err(error) => {
-                let mut slots = self.lock();
-                slots.size = slots.size.saturating_sub(1);
-                drop(slots);
+                drop(reservation);
                 self.metrics(|m| m.on_connect_error(&error));
                 Err(error)
             }
@@ -408,6 +401,82 @@ impl<C: PoolableConnection> Inner<C> {
 }
 
 const JITTER_FRACTION: u64 = 10;
+
+struct SizeReservation<'a, C: PoolableConnection> {
+    inner: &'a Inner<C>,
+    is_kept: bool,
+}
+
+impl<'a, C: PoolableConnection> SizeReservation<'a, C> {
+    fn new(inner: &'a Inner<C>) -> Self {
+        inner.lock().size += 1;
+        Self {
+            inner,
+            is_kept: false,
+        }
+    }
+
+    fn keep(mut self) {
+        self.is_kept = true;
+    }
+}
+
+impl<C: PoolableConnection> Drop for SizeReservation<'_, C> {
+    fn drop(&mut self) {
+        if !self.is_kept {
+            let mut slots = self.inner.lock();
+            slots.size = slots.size.saturating_sub(1);
+        }
+    }
+}
+
+pub(crate) struct Candidate<C: PoolableConnection> {
+    idle: Option<Idle<C>>,
+    inner: Arc<Inner<C>>,
+}
+
+impl<C: PoolableConnection> Candidate<C> {
+    pub(crate) fn new(idle: Idle<C>, inner: Arc<Inner<C>>) -> Self {
+        Self {
+            idle: Some(idle),
+            inner,
+        }
+    }
+
+    pub(crate) fn connection_mut(&mut self) -> &mut C {
+        match &mut self.idle {
+            Some(idle) => &mut idle.connection,
+            None => candidate_released(),
+        }
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.idle
+            .as_ref()
+            .map(|idle| idle.idle_since.elapsed())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn keep(mut self) -> Idle<C> {
+        match self.idle.take() {
+            Some(idle) => idle,
+            None => candidate_released(),
+        }
+    }
+}
+
+#[allow(clippy::panic)]
+fn candidate_released() -> ! {
+    panic!("checkout candidate used after release; this is a bug in relate-pool")
+}
+
+impl<C: PoolableConnection> Drop for Candidate<C> {
+    fn drop(&mut self) {
+        if let Some(idle) = self.idle.take() {
+            self.inner.forget(idle.connection);
+        }
+    }
+}
 
 struct WaitingGuard<'a>(&'a AtomicUsize);
 

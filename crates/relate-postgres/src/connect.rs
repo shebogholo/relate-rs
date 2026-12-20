@@ -7,7 +7,9 @@ use bytes::BytesMut;
 use relate_common::TlsMode;
 use relate_common::{Error, ErrorKind, Stream};
 #[cfg(feature = "tls")]
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::{ChannelBinding, Config, Host};
 use crate::connection::{BackendKey, Connection, Endpoint, database_error, unexpected};
@@ -24,6 +26,7 @@ const SSL_REFUSED: u8 = b'N';
 const ALPN_POSTGRESQL: &[u8] = b"postgresql";
 const SUPPORTED_MINOR_VERSIONS: [i32; 2] = [0, 2];
 const REQUIRED_ENCODING: &str = "UTF8";
+const SECRET_MESSAGE_OVERHEAD: usize = 64;
 const PROTOCOL_MINOR_MASK: i32 = 0xFFFF;
 const REQUESTED_MINOR_VERSION: i32 = frontend::PROTOCOL_3_2 & PROTOCOL_MINOR_MASK;
 
@@ -237,9 +240,11 @@ impl Connection {
                     let client = scram
                         .as_mut()
                         .ok_or_else(|| Error::protocol("SASL continue without SASL start"))?;
-                    let response = client.client_final(&data)?;
-                    frontend::sasl_response(&mut self.write_buf, &response)?;
-                    self.flush().await?;
+                    let response = Zeroizing::new(client.client_final(&data)?);
+                    self.send_secret(response.len(), |out| {
+                        frontend::sasl_response(out, &response)
+                    })
+                    .await?;
                 }
                 Message::Authentication(Authentication::SaslFinal(data)) => {
                     let client = scram
@@ -307,16 +312,55 @@ impl Connection {
                 "server asked for a cleartext password over an unencrypted connection; enable TLS or allow_cleartext_over_plain",
             ));
         }
-        let password = self.password()?.to_owned();
-        frontend::password(&mut self.write_buf, &password)?;
-        self.flush().await
+        let config = self.config.clone();
+        let password = config
+            .password
+            .as_ref()
+            .map(|secret| secret.expose())
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Authentication,
+                    "server requires a password but none was configured",
+                )
+            })?;
+        self.send_secret(password.len(), |out| frontend::password(out, password))
+            .await
+    }
+
+    async fn send_secret<F>(&mut self, secret_len: usize, encode: F) -> Result<(), Error>
+    where
+        F: FnOnce(&mut BytesMut) -> Result<(), Error>,
+    {
+        self.flush().await?;
+        let mut message = BytesMut::with_capacity(SECRET_MESSAGE_OVERHEAD + secret_len);
+        let encoded = encode(&mut message);
+        let sent = match encoded {
+            Ok(()) => self.write_secret(&message).await,
+            Err(error) => Err(error),
+        };
+        message.as_mut().zeroize();
+        sent
+    }
+
+    async fn write_secret(&mut self, message: &[u8]) -> Result<(), Error> {
+        let written = match self.stream.write_all(message).await {
+            Ok(()) => self.stream.flush().await,
+            Err(error) => Err(error),
+        };
+        written.map_err(|error| self.fail(Error::connection_lost(error)))
     }
 
     #[cfg(feature = "md5")]
     async fn send_md5(&mut self, salt: [u8; 4]) -> Result<(), Error> {
         use md5::{Digest, Md5};
         tracing::warn!(target: "relate::postgres", "server uses MD5 password authentication, which is deprecated; switch it to SCRAM-SHA-256");
-        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let hex = |bytes: &[u8]| {
+            let mut out = Zeroizing::new(String::with_capacity(bytes.len() * 2));
+            for nibble in bytes.iter().flat_map(|byte| [byte >> 4, byte & 0x0f]) {
+                out.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
+            }
+            out
+        };
         let inner = hex(&Md5::new()
             .chain_update(self.password()?)
             .chain_update(&self.config.user)
@@ -325,9 +369,9 @@ impl Connection {
             .chain_update(inner.as_bytes())
             .chain_update(salt)
             .finalize());
-        let response = format!("md5{outer}");
-        frontend::password(&mut self.write_buf, &response)?;
-        self.flush().await
+        let response = Zeroizing::new(format!("md5{}", outer.as_str()));
+        self.send_secret(response.len(), |out| frontend::password(out, &response))
+            .await
     }
 
     #[cfg(not(feature = "md5"))]
