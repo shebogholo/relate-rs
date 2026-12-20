@@ -1,9 +1,9 @@
 # relate-pool
 
-Connection pool for the relate drivers. It follows each connection's state:
-connections that need recovery are recovered on checkout, open transactions are
-rolled back on checkin, closed connections are discarded, and a health check runs
-only after a connection has been idle for `health_check_after` (default 30 s).
+A connection pool for the relate drivers. On checkout, it recovers connections
+that need it. On checkin, it rolls back open transactions and discards closed
+connections. Idle connections are checked once they have been unused for
+`health_check_after` (30 seconds by default).
 
 ```rust,no_run
 use std::time::Duration;
@@ -34,7 +34,7 @@ conn.execute("UPDATE stock SET qty = qty - 1 WHERE id = $1", &[&7i64]).await?;
 | `health_check_after` | 30 s |
 | `recovery_timeout` | 5 s |
 
-Waiters are served first come, first served. `acquire` fails with
-`ErrorKind::PoolTimedOut` after `acquire_timeout`, and with
-`ErrorKind::PoolClosed` once `close` has been called. Implement `PoolMetrics`
-to count waits, timeouts, connects, recoveries and discards.
+Requests are served in arrival order. `acquire` returns
+`ErrorKind::PoolTimedOut` after `acquire_timeout`, or `ErrorKind::PoolClosed`
+after the pool has been closed. You can implement `PoolMetrics` to track waits,
+timeouts, connections, recoveries and discarded connections.

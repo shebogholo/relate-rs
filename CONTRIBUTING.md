@@ -2,8 +2,9 @@
 
 ## Before you start
 
-Open an issue for anything larger than a small fix, so the design can be
-agreed first. New dependencies need a reason in the pull request.
+Please open an issue before starting anything larger than a small fix so we can
+discuss the design first. If you add a dependency, explain why it is needed in
+the pull request.
 
 ## Local checks
 

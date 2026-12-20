@@ -6,12 +6,12 @@ Please report security problems privately through
 [GitHub security advisories](https://github.com/shebogholo/relate-rs/security/advisories/new).
 Do not open a public issue.
 
-Include the affected crate and version, what an attacker can do, and steps or
-bytes that reproduce it. You will get an answer within 7 days.
+Please include the affected crate and version, the impact, and steps or input
+that reproduce the problem. We aim to respond within 7 days.
 
-We fix confirmed issues as fast as their severity requires and publish an
-advisory once a fixed release is out. We ask reporters to wait 90 days, or
-until a fix is released if sooner, before disclosing publicly.
+Once we confirm an issue, we will prioritize the fix according to its severity
+and publish an advisory with the fixed release. Please wait 90 days, or until
+the fix is released if that happens sooner, before disclosing it publicly.
 
 ## Supported versions
 

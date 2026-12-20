@@ -1,7 +1,8 @@
 # Benchmarks
 
-Compares `relate-postgres` with `tokio-postgres` on the same server and
-machine. Each figure is the best of five runs after a warm-up run.
+These benchmarks compare `relate-postgres` with `tokio-postgres` using the same
+server and machine. After one warm-up run, we take the best result from five
+runs.
 
 ```sh
 scripts/test-databases.sh up
@@ -18,6 +19,6 @@ Rust 1.98, release build.
 | Prepared round trip (`SELECT $1::int4 + 1`, 20,000 calls) | 5,214/s | 4,833/s | 1.08 |
 | Fetch 500,000 rows (int, text, numeric) | 2,202,089 rows/s | 2,223,133 rows/s | 0.99 |
 
-Requirement REL-31 (within 10 % of tokio-postgres) is met. Round-trip numbers
-are dominated by Docker networking on macOS; run on Linux for absolute
-figures.
+Both results meet REL-31's target of staying within 10% of tokio-postgres.
+Docker networking on macOS accounts for much of the round-trip time; use Linux
+when comparing absolute figures.

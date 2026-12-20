@@ -1,6 +1,6 @@
 # relate-postgres
 
-Async PostgreSQL driver in Rust, without libpq. Part of
+An async PostgreSQL driver for Rust, without libpq. It is part of
 [relate](https://github.com/shebogholo/relate-rs).
 
 ```rust,no_run
@@ -29,8 +29,9 @@ while let Some(row) = stream.try_next().await? {
 
 ## Connection settings
 
-Parsed from `postgres://user:password@host:port,host2:port2/database?key=value`
-or built with `Config::new().host(..).user(..)`.
+You can parse a configuration from
+`postgres://user:password@host:port,host2:port2/database?key=value` or build one
+with `Config::new().host(..).user(..)`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -67,11 +68,11 @@ verification.
 | one-dimensional arrays | `Vec<T>`, `Vec<Option<T>>` |
 | any other type | `String` (sent and received as text) |
 
-Conversions never lose data. A `numeric` with a fraction does not decode into
-`i64`; `NaN` does not decode into `Decimal`; a timestamp with nanoseconds is
-refused rather than truncated to microseconds.
+Conversions return an error instead of losing data. A `numeric` with a fraction
+cannot decode into `i64`, `NaN` cannot decode into `Decimal`, and a timestamp
+with nanoseconds is rejected instead of being truncated to microseconds.
 
-## What each operation does when things go wrong
+## Failure behavior
 
 | Operation | Server error | Timeout | Future dropped | Connection lost |
 |---|---|---|---|---|

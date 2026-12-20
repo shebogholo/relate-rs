@@ -1,7 +1,7 @@
 # relate-common
 
-Shared building blocks for the `relate` drivers: the error model, connection
-state, secrets that are wiped on drop, exact `Decimal` and `Interval` types,
-TLS setup and the trait the pool uses to manage connections.
+Shared types and utilities for the `relate` drivers: errors, connection state,
+secrets that are wiped on drop, exact `Decimal` and `Interval` types, TLS setup,
+and the trait used by the pool.
 
-Most users depend on `relate-sql` instead of this crate.
+Applications will usually want `relate-sql` rather than this crate.

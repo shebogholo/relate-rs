@@ -1,30 +1,27 @@
 # relate
 
-Async Rust drivers for **PostgreSQL** and **Oracle Database** that need no
-native client library: no libpq, no Oracle Instant Client.
+Async Rust drivers for PostgreSQL and Oracle Database. They speak the database
+protocols directly, so you do not need libpq or Oracle Instant Client.
 
-They are built for systems where a wrong answer costs money:
+Error handling and connection recovery are central to the design:
 
-- **Every server error reaches you intact.** PostgreSQL SQLSTATE with message,
-  detail, hint, constraint, table and column; Oracle `ORA-nnnnn` with its
-  message. Each error is also classified (`ErrorKind::UniqueViolation`,
-  `Deadlock`, `SerializationFailure`, ...).
-- **A server error never breaks the connection.** The protocol's recovery is
-  always completed, so the next statement runs on the same connection.
-- **A connection's state is always known** (`Ready`, `NeedsRecovery`,
-  `Closed`). It never reports healthy while it is unusable.
-- **Timeouts stop the work on the server** (PostgreSQL CancelRequest, Oracle
-  break/reset), then recover the connection.
-- **Dropping a future is safe.** A cancelled call leaves the connection
-  `NeedsRecovery`; the next call or the pool recovers it within a deadline,
-  or closes it.
-- **No silent data loss.** `numeric`/`NUMBER` decode exactly into `Decimal` or
-  range-checked integers. A value that does not fit is an error, never a
-  rounded number.
-- **Transactions are explicit.** A transaction dropped without commit is
-  rolled back before the connection is used again.
-- `#![forbid(unsafe_code)]`, TLS verified by default for remote hosts,
-  passwords wiped from memory after use and never printed.
+- Server errors retain their native details. PostgreSQL errors include the
+  SQLSTATE, message, detail, hint, constraint, table and column; Oracle errors
+  include the `ORA-nnnnn` code and message. `ErrorKind` provides a common
+  classification for errors such as unique violations and deadlocks.
+- After a statement error, the driver finishes the protocol exchange before
+  accepting another statement on the connection.
+- Each connection is `Ready`, `NeedsRecovery` or `Closed`.
+- Timeouts cancel work on the server using PostgreSQL CancelRequest or Oracle
+  break/reset, then recover the connection.
+- Dropping a future leaves the connection `NeedsRecovery`. The next call or the
+  pool recovers it within a deadline, or closes it.
+- `numeric` and `NUMBER` decode exactly into `Decimal` or range-checked
+  integers. Values that do not fit return an error instead of being rounded.
+- Dropping a transaction without committing rolls it back before the connection
+  can be used again.
+- The crates forbid unsafe code, verify TLS certificates for remote hosts by
+  default, wipe passwords after use and hide them in debug output.
 
 ## Crates
 
@@ -74,17 +71,18 @@ tx.commit().await?;
 # }
 ```
 
-Supported: PostgreSQL 14 and later; protocol 3.0 and 3.2; TCP, TLS (including
-direct TLS on PostgreSQL 17+) and Unix sockets; SCRAM-SHA-256 and
-SCRAM-SHA-256-PLUS with channel binding; extended protocol with binary types;
-statement cache; streaming with `query_stream`; `COPY` in and out;
-`LISTEN/NOTIFY`; pipelining; multi-host failover.
+The driver supports PostgreSQL 14 and later, protocol 3.0 and 3.2, TCP, TLS
+(including direct TLS on PostgreSQL 17+) and Unix sockets. It also includes
+SCRAM-SHA-256 and SCRAM-SHA-256-PLUS with channel binding, binary types,
+statement caching, streaming with `query_stream`, `COPY`, `LISTEN/NOTIFY`,
+pipelining and multi-host failover.
 
 ## Oracle
 
-See [`relate-oracle`](https://github.com/shebogholo/relate-rs/blob/main/crates/relate-oracle/README.md). Oracle Database 19c,
-21c and 23ai over TCP or TLS. Native Network Encryption is not supported; use
-TLS.
+The Oracle driver supports TCP and TLS. CI tests it against Oracle Database 21c
+XE and 23ai Free. See [`relate-oracle`](https://github.com/shebogholo/relate-rs/blob/main/crates/relate-oracle/README.md)
+for connection options, supported types and current limits. Native Network
+Encryption is not supported; use TLS.
 
 ## Failure behaviour
 
@@ -115,11 +113,28 @@ the server.
 - SQL text is logged only with `log_statements` enabled; bind values are never
   logged. Server error messages are logged as received and can contain data
   values.
-- "No native client library" is the precise claim: TLS uses `rustls` with the
-  `ring` provider, which contains C and assembly. A build without TLS is pure
-  Rust.
+- TLS uses `rustls` with the `ring` provider, which contains C and assembly.
+  Building without TLS gives you a pure-Rust driver.
 
-Report vulnerabilities as described in [SECURITY.md](https://github.com/shebogholo/relate-rs/blob/main/SECURITY.md).
+Please report vulnerabilities using the process in [SECURITY.md](https://github.com/shebogholo/relate-rs/blob/main/SECURITY.md).
+
+## Status
+
+This is version 0.1. CI runs the tests against real servers (PostgreSQL 14 to
+19, Oracle 21c XE and 23ai Free), along with fault injection, decoder fuzzing
+and a randomized cancellation stress test.
+
+The 1.0 release requires an independent security review of both protocol
+implementations, a 24-hour soak test for each release, three months of use in at
+least one production system, and no breaking changes in the previous two minor
+releases. Test it in staging and run your own failure drills before using it
+with critical data.
+
+## Platforms
+
+Linux, macOS and Windows. Unit tests run on all three; integration tests run
+on Linux in CI and on macOS during development. Unix sockets are available on
+Unix only.
 
 ## Minimum Rust version
 
