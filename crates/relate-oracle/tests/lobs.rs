@@ -262,3 +262,112 @@ async fn should_fetchLargeInlineLob_when_valueSpansThousandsOfPackets() {
         "inline fetch took {elapsed:?}"
     );
 }
+
+#[tokio::test]
+async fn should_keepSurrogatePairs_when_readBoundarySplitsThem() {
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
+    let name = lob_table(&mut conn).await;
+    let mut body = "a".repeat((1 << 20) - 1);
+    body.push('🦀');
+    body.push_str("tail");
+    conn.execute(
+        &format!("insert into {name} (id, n) values (1, empty_clob())"),
+        &[],
+    )
+    .await
+    .unwrap();
+    let row = conn
+        .query_one(
+            &format!("select n from {name} where id = 1 for update"),
+            &[],
+        )
+        .lob_locators()
+        .await
+        .unwrap();
+    let mut nclob: Lob = row.get(0).unwrap();
+    conn.write_clob(&mut nclob, 1, &body).await.unwrap();
+
+    let whole = conn.read_clob_to_end(&mut nclob).await.unwrap();
+    let split = conn.read_clob(&mut nclob, 1 << 20, 1).await.unwrap();
+    let inside = conn
+        .read_clob(&mut nclob, (1 << 20) + 1, 1)
+        .await
+        .unwrap_err();
+    conn.rollback().await.unwrap();
+    conn.execute(&format!("drop table {name} purge"), &[])
+        .await
+        .unwrap();
+
+    assert_eq!(whole, body);
+    assert_eq!(split, "🦀");
+    assert_eq!(inside.kind(), ErrorKind::Decode);
+    assert!(inside.is_connection_usable());
+}
+
+#[tokio::test]
+async fn should_refuseWholeRead_when_lobExceedsMaxValueSize() {
+    let Some(mut conn) = common::connect_with(common::config().max_value_size(1024)).await else {
+        return;
+    };
+
+    let row = conn
+        .query_one(
+            "select to_blob(utl_raw.copies(hextoraw('AB'), 2000)) from dual",
+            &[],
+        )
+        .lob_locators()
+        .await
+        .unwrap();
+    let mut blob: Lob = row.get(0).unwrap();
+    let error = conn.read_blob_to_end(&mut blob).await.unwrap_err();
+    let piece = conn.read_blob(&mut blob, 1, 100).await.unwrap();
+
+    assert_eq!(error.kind(), ErrorKind::Decode);
+    assert_eq!(piece.len(), 100);
+}
+
+#[tokio::test]
+async fn should_readBfile_when_fileExistsInDirectory() {
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
+
+    let row = conn
+        .query_one(
+            "select bfilename('RELATE_DIR', 'hello.txt'), bfilename('RELATE_DIR', 'data.bin'), bfilename('RELATE_DIR', 'missing.bin') from dual",
+            &[],
+        )
+        .await
+        .unwrap();
+    let mut hello: Lob = row.get(0).unwrap();
+    let mut data: Lob = row.get(1).unwrap();
+    let mut missing: Lob = row.get(2).unwrap();
+    let text = conn.read_blob_to_end(&mut hello).await.unwrap();
+    let whole = conn.read_blob_to_end(&mut data).await.unwrap();
+    conn.open_bfile(&mut data).await.unwrap();
+    let is_open = conn.bfile_is_open(&mut data).await.unwrap();
+    let length = conn.lob_length(&mut data).await.unwrap();
+    let mut pieces = Vec::new();
+    for offset in (1..=length).step_by(65_536) {
+        pieces.extend(conn.read_blob(&mut data, offset, 65_536).await.unwrap());
+    }
+    conn.close_bfile(&mut data).await.unwrap();
+    let exists = conn.bfile_exists(&mut missing).await.unwrap();
+    let error = conn.read_blob_to_end(&mut missing).await.unwrap_err();
+
+    assert_eq!(hello.kind(), LobKind::Bfile);
+    assert_eq!(
+        hello.bfile_name().unwrap(),
+        ("RELATE_DIR".to_owned(), "hello.txt".to_owned())
+    );
+    assert_eq!(text, b"hello bfile");
+    assert!(is_open);
+    assert_eq!(length, 300_000);
+    assert_eq!(whole.len(), 300_000);
+    assert_eq!(pieces, whole);
+    assert!(!exists);
+    assert!(error.is_connection_usable(), "{error:?}");
+    assert_eq!(conn.state(), ConnectionState::Ready);
+}

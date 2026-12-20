@@ -93,10 +93,12 @@ connection to TLS, so use `tcps` addresses.
 | `VARCHAR2`, `CHAR`, `LONG`, `CLOB` | `String`; `Lob` with `lob_locators()` |
 | `NVARCHAR2`, `NCHAR`, `NCLOB` | `String` (decoded from AL16UTF16); bind with `NString` |
 | `RAW`, `LONG RAW`, `BLOB` | `Vec<u8>`; `Lob` with `lob_locators()`; `uuid::Uuid` from `RAW(16)` (feature) |
-| `JSON` (21c, 23ai) | `serde_json::Value` (feature `serde-json`) |
-| `VECTOR` (23ai) | `Vec<f32>`, `Vec<f64>`, `Vec<i8>`, `Vector` |
+| `JSON` (21c, 23ai) | `serde_json::Value` (feature `serde-json`), decoded and bound |
+| `VECTOR` (23ai) | `Vec<f32>`, `Vec<f64>`, `Vec<i8>`, `Vector`, `SparseVector`, decoded and bound |
+| `BFILE` | `Lob` (read-only): `bfile_exists`, `open_bfile`, `close_bfile`, `read_blob`, `bfile_name` |
 | `REF CURSOR`, `CURSOR(...)` columns | `RefCursor`, read with `Connection::fetch_cursor` |
-| Object types, `XMLTYPE` | Not decoded: the row is returned and `get` on that column is `ErrorKind::Unsupported` |
+| `XMLTYPE` | `String` (XML stored as text; XML stored in a LOB is `Unsupported`) |
+| Object types, `VARRAY`, nested tables | `ObjectImage`, decoded with `Connection::decode_object` into `ObjectValue` (read-only) |
 | `DATE`, `TIMESTAMP` | `Timestamp`, `chrono::NaiveDateTime`, `time::PrimitiveDateTime` (features) |
 | `TIMESTAMP WITH TIME ZONE` | `Timestamp` with offset or region, `chrono::DateTime<Utc/FixedOffset>`, `time::OffsetDateTime` |
 
@@ -166,6 +168,22 @@ let first_kilobyte = conn.read_clob(&mut body, 1, 1024).await?;
   `Out::clob()` and `Out::blob()` return locators from PL/SQL; temporary LOBs
   stay allocated in the session until you pass them to `free_lob`.
 
+## Objects, scrollable cursors and proxy users
+
+- `row.get::<ObjectImage>(..)` keeps an object or collection column's image;
+  `conn.decode_object(&image)` looks up the type in `ALL_TYPES`,
+  `ALL_TYPE_ATTRS` and `ALL_COLL_TYPES` (cached per connection; call
+  `clear_object_type_cache` after `ALTER TYPE`) and returns nested
+  `ObjectValue`s. Subtypes (inheritance), PL/SQL record and index-by types,
+  and binding objects are not supported.
+- `conn.query_scrollable(sql, params)` returns a `ScrollableCursor` with
+  `first`, `last`, `next`, `prior`, `absolute` and `relative`. Each move is
+  one round trip and returns `None` before the first or past the last row.
+  Queries with LOB, JSON or VECTOR columns are refused.
+- Proxy authentication: `app[target]` as the user name, or
+  `Config::proxy_user("TARGET")`, authenticates as `app` and opens the session
+  as `target` (`ALTER USER target GRANT CONNECT THROUGH app`).
+
 ## Pooling
 
 `relate-pool` calls `reset()` on every checkin. With `session_reset=standard`
@@ -233,10 +251,11 @@ login.
   requires it is refused at connect with a clear error.
 - The database character set must be AL32UTF8 or UTF8, the national
   character set AL16UTF16 or UTF8.
-- Not yet supported: decoding object types and `XMLTYPE`, sparse vectors,
-  binding JSON and VECTOR values, BFILE operations, DRCP session tagging,
-  scrollable cursors, token authentication (IAM, Entra ID), and proxy users.
-- `RETURNING INTO` cannot be combined with `execute_many`.
+- Not yet supported: binding object types, object subtypes, PL/SQL
+  collection types, XMLTYPE stored in a LOB, DRCP session tagging, and token
+  authentication (IAM, Entra ID).
+- `execute_many` with `RETURNING INTO` returns values per row in
+  `BatchOutcome::returned`.
 
 Protocol knowledge comes from python-oracledb thin mode; see `NOTICE`.
 

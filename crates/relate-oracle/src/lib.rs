@@ -15,14 +15,17 @@ mod cache;
 mod call;
 mod config;
 mod connection;
+mod cursor_registry;
 mod error;
 mod execute;
 #[doc(hidden)]
 pub mod fuzzing;
 mod lob;
+mod object;
 mod pool;
 pub mod proto;
 mod row;
+mod scroll;
 mod session;
 mod statement;
 mod transport;
@@ -39,7 +42,9 @@ pub use connection::{
 };
 pub use error::kind_for as error_kind_for_code;
 pub use row::{ColumnIndex, Row};
+pub use scroll::ScrollableCursor;
 pub use types::{
-    Column, Date, Float, FromSql, InOut, Lob, LobKind, NString, OracleType, Out, OutValues,
-    RefCursor, TimeZone, Timestamp, ToSql, Value, Vector,
+    AttributeKind, Column, Date, Float, FromSql, InOut, Lob, LobKind, NString, ObjectImage,
+    ObjectType, ObjectValue, OracleType, Out, OutValues, RefCursor, ScalarKind, SparseVector,
+    TimeZone, Timestamp, ToSql, Value, Vector,
 };

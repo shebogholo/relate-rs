@@ -94,3 +94,41 @@ fn should_describePooledServer_when_drcpConfigured() {
 
     assert!(config.is_drcp());
 }
+
+#[tokio::test]
+async fn should_closeCachedCursors_when_sessionReleased() {
+    if common::connect().await.is_none() {
+        return;
+    }
+    let pool = Pool::<Connection>::builder(drcp_config("RELATE_CURSORS"))
+        .max_size(1)
+        .acquire_timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+
+    for round in 0..3i64 {
+        let mut conn = pool.acquire().await.unwrap();
+        for n in 0..20i64 {
+            conn.query_one(
+                &format!("select {n} + {round} + :1 as drcp_leak_probe from dual"),
+                &[&round],
+            )
+            .await
+            .unwrap();
+        }
+        drop(conn);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut conn = pool.acquire().await.unwrap();
+    let open: i64 = conn
+        .query_one(
+            "select count(*) from v$open_cursor where sid = sys_context('userenv', 'sid') and sql_text like 'select % + % + :1 as drcp_leak_probe%'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+        .unwrap();
+
+    assert!(open < 20, "{open} cached cursors survived DRCP releases");
+}

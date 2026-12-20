@@ -70,7 +70,19 @@ impl Connection {
 
 impl Connection {
     async fn release_drcp_session(&mut self) -> Result<(), Error> {
-        let closes = self.take_cursor_closes();
+        if self.is_in_transaction {
+            return Err(relate_common::Error::new(
+                relate_common::ErrorKind::Other,
+                "refusing to release a DRCP session with an open transaction",
+            ));
+        }
+        let mut closes = self.take_cursor_closes();
+        closes.extend(self.cache.drain_cursors());
+        closes.sort_unstable();
+        closes.dedup();
+        self.unconfirmed_closes.clear();
+        self.cursors_to_close.clear();
+        self.start_new_session_generation();
         let mut body = crate::proto::buffer::Writer::new();
         crate::proto::messages::close_cursors_piggyback(
             &mut body,
@@ -82,14 +94,14 @@ impl Connection {
         body.raw(&release.into_inner());
         self.transport.begin_request();
         self.transport.queue_data(&body.into_inner());
+        self.is_closed = true;
         let sent = self.transport.flush().await;
-        self.unconfirmed_closes.clear();
-        self.cache = crate::cache::StatementCache::new(self.config.statement_cache_size);
-        self.cursors_to_close.clear();
         if let Err(error) = sent {
+            self.is_closed = false;
             self.mark_closed("DRCP session release could not be sent");
             return Err(error);
         }
+        self.is_closed = false;
         tracing::debug!("released the DRCP session back to the server pool");
         Ok(())
     }

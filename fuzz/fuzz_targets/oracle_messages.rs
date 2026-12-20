@@ -29,6 +29,7 @@ fn column(ora_type: u8) -> ColumnInfo {
         is_json: false,
         is_oson: false,
         fetch_ora_type: ora_type,
+        type_name: None,
     }
 }
 

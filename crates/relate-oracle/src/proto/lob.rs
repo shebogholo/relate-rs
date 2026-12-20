@@ -74,6 +74,10 @@ pub enum LobOperation {
     Write { offset: u64 },
     Trim { new_size: u64 },
     FreeTemporary,
+    FileExists,
+    FileOpen,
+    FileClose,
+    FileIsOpen,
 }
 
 impl LobOperation {
@@ -85,7 +89,15 @@ impl LobOperation {
             Self::Write { .. } => LOB_OP_WRITE,
             Self::Trim { .. } => LOB_OP_TRIM,
             Self::FreeTemporary => LOB_OP_FREE_TEMP,
+            Self::FileExists => LOB_OP_FILE_EXISTS,
+            Self::FileOpen => LOB_OP_FILE_OPEN,
+            Self::FileClose => LOB_OP_FILE_CLOSE,
+            Self::FileIsOpen => LOB_OP_FILE_IS_OPEN,
         }
+    }
+
+    fn returns_flag(self) -> bool {
+        matches!(self, Self::FileExists | Self::FileIsOpen)
     }
 
     fn source_offset(self) -> u64 {
@@ -100,7 +112,12 @@ impl LobOperation {
             Self::Length | Self::ChunkSize => Some(0),
             Self::Read { amount, .. } => Some(amount),
             Self::Trim { new_size } => Some(new_size),
-            Self::Write { .. } | Self::FreeTemporary => None,
+            Self::FileOpen => Some(LOB_OPEN_READ_ONLY),
+            Self::Write { .. }
+            | Self::FreeTemporary
+            | Self::FileExists
+            | Self::FileClose
+            | Self::FileIsOpen => None,
         }
     }
 }
@@ -124,7 +141,7 @@ pub fn lob_request(
     writer.ub4(0);
     writer.u8(0);
     writer.u8(0);
-    writer.u8(0);
+    writer.u8(u8::from(operation.returns_flag()));
     writer.ub4(operation.code());
     writer.u8(0);
     writer.u8(0);
@@ -152,16 +169,24 @@ pub struct LobHandler {
     pub locator: Option<Vec<u8>>,
     pub data: Option<Vec<u8>>,
     pub amount: Option<i64>,
+    pub flag: Option<bool>,
+    pub max_data: usize,
 }
 
 impl LobHandler {
     pub fn new(operation: LobOperation, locator_len: usize) -> Self {
+        Self::with_data_limit(operation, locator_len, usize::MAX)
+    }
+
+    pub fn with_data_limit(operation: LobOperation, locator_len: usize, max_data: usize) -> Self {
         Self {
             operation,
             locator_len,
             locator: None,
             data: None,
             amount: None,
+            flag: None,
+            max_data,
         }
     }
 }
@@ -176,6 +201,17 @@ impl Handler for LobHandler {
         match message_type {
             MSG_TYPE_LOB_DATA => {
                 let chunk = reader.bytes()?.unwrap_or_default();
+                let total = self
+                    .data
+                    .as_ref()
+                    .map_or(0, Vec::len)
+                    .saturating_add(chunk.len());
+                if total > self.max_data {
+                    return invalid(format!(
+                        "server sent {total} bytes of LOB data, more than the {} requested",
+                        self.max_data
+                    ));
+                }
                 self.data
                     .get_or_insert_with(Vec::new)
                     .extend_from_slice(&chunk);
@@ -185,11 +221,34 @@ impl Handler for LobHandler {
                 if self.operation.amount().is_some() {
                     self.amount = Some(reader.sb8()?);
                 }
+                if self.operation.returns_flag() {
+                    self.flag = Some(reader.u8()? != 0);
+                }
             }
             _ => return Ok(Handled::NotHandled),
         }
         Ok(Handled::Continue)
     }
+}
+
+pub fn value_based_lob(image: &[u8]) -> Vec<u8> {
+    let mut writer = Writer::new();
+    writer.ub4(u32::from(LOB_QLOCATOR_LEN));
+    writer.u8(LOB_QLOCATOR_LEN);
+    writer.u16_be(u16::from(LOB_QLOCATOR_LEN) - 2);
+    writer.u16_be(LOB_QLOCATOR_VERSION);
+    writer.u8(LOB_LOC_FLAGS_VALUE_BASED | LOB_LOC_FLAGS_BLOB | LOB_LOC_FLAGS_ABSTRACT);
+    writer.u8(LOB_LOC_FLAGS_INIT);
+    writer.u16_be(0);
+    writer.u16_be(1);
+    writer.u64_be(image.len() as u64);
+    writer.u16_be(0);
+    writer.u16_be(0);
+    writer.u16_be(0);
+    writer.u64_be(0);
+    writer.u64_be(0);
+    writer.bytes_with_length(image);
+    writer.into_inner().to_vec()
 }
 
 #[cfg(test)]

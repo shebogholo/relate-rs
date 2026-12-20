@@ -49,3 +49,13 @@ pub fn unique_name(prefix: &str) -> String {
         .unwrap_or_default();
     format!("{prefix}_{}_{nanos}", std::process::id())
 }
+
+pub fn is_at_least(conn: &Connection, major: u8, feature: &str) -> bool {
+    let is_supported = conn
+        .server_version()
+        .is_some_and(|version| version.major >= major);
+    if !is_supported {
+        eprintln!("skipping: {feature} needs Oracle Database {major} or later");
+    }
+    is_supported
+}

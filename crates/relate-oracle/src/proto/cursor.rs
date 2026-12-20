@@ -15,6 +15,14 @@ const MAX_ENCODED_COLUMNS: u16 = u16::MAX;
 pub struct CursorHandle {
     pub cursor_id: u16,
     pub columns: Vec<ColumnInfo>,
+    pub stamp: CursorStamp,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CursorStamp {
+    pub owner: u64,
+    pub generation: u64,
+    pub token: u64,
 }
 
 pub fn parse_cursor_value(reader: &mut Reader<'_>, caps: &Capabilities) -> Decoded<Option<Bytes>> {
@@ -24,7 +32,11 @@ pub fn parse_cursor_value(reader: &mut Reader<'_>, caps: &Capabilities) -> Decod
     if cursor_id == 0 {
         return Ok(None);
     }
-    Ok(Some(encode_handle(&CursorHandle { cursor_id, columns })))
+    Ok(Some(encode_handle(&CursorHandle {
+        cursor_id,
+        columns,
+        stamp: CursorStamp::default(),
+    })))
 }
 
 pub fn skip_object_value(reader: &mut Reader<'_>) -> Decoded<Option<Bytes>> {
@@ -42,6 +54,9 @@ pub fn skip_object_value(reader: &mut Reader<'_>) -> Decoded<Option<Bytes>> {
 
 pub fn encode_handle(handle: &CursorHandle) -> Bytes {
     let mut out = BytesMut::new();
+    out.put_u64(handle.stamp.owner);
+    out.put_u64(handle.stamp.generation);
+    out.put_u64(handle.stamp.token);
     out.put_u16(handle.cursor_id);
     let count = u16::try_from(handle.columns.len()).unwrap_or(MAX_ENCODED_COLUMNS);
     out.put_u16(count);
@@ -70,21 +85,42 @@ fn encode_column(out: &mut BytesMut, column: &ColumnInfo) {
     }
     out.put_u8(flags);
     out.put_u8(column.fetch_ora_type);
-    let name = column.name.as_bytes();
-    let len = u16::try_from(name.len()).unwrap_or(u16::MAX);
+    put_text(out, &column.name);
+    put_text(out, column.type_name.as_deref().unwrap_or_default());
+}
+
+fn put_text(out: &mut BytesMut, text: &str) {
+    let bytes = text.as_bytes();
+    let len = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
     out.put_u16(len);
-    out.put_slice(name.get(..usize::from(len)).unwrap_or_default());
+    out.put_slice(bytes.get(..usize::from(len)).unwrap_or_default());
+}
+
+fn read_text(reader: &mut WireReader<'_>) -> Result<String, Error> {
+    let len = reader.u16_be()?;
+    std::str::from_utf8(reader.take(usize::from(len))?)
+        .map(str::to_owned)
+        .map_err(|_| Error::decode("cursor column text is not valid UTF-8"))
 }
 
 pub fn decode_handle(raw: &[u8]) -> Result<CursorHandle, Error> {
     let mut reader = WireReader::new(raw);
+    let stamp = CursorStamp {
+        owner: reader.u64_be()?,
+        generation: reader.u64_be()?,
+        token: reader.u64_be()?,
+    };
     let cursor_id = reader.u16_be()?;
     let count = reader.u16_be()?;
     let mut columns = Vec::with_capacity(usize::from(count).min(reader.remaining()));
     for _ in 0..count {
         columns.push(decode_column(&mut reader)?);
     }
-    Ok(CursorHandle { cursor_id, columns })
+    Ok(CursorHandle {
+        cursor_id,
+        columns,
+        stamp,
+    })
 }
 
 fn decode_column(reader: &mut WireReader<'_>) -> Result<ColumnInfo, Error> {
@@ -96,10 +132,8 @@ fn decode_column(reader: &mut WireReader<'_>) -> Result<ColumnInfo, Error> {
     let max_size = reader.u32_be()?;
     let flags = reader.u8()?;
     let fetch_ora_type = reader.u8()?;
-    let len = reader.u16_be()?;
-    let name = std::str::from_utf8(reader.take(usize::from(len))?)
-        .map_err(|_| Error::decode("cursor column name is not valid UTF-8"))?
-        .to_owned();
+    let name = read_text(reader)?;
+    let type_name = Some(read_text(reader)?).filter(|text| !text.is_empty());
     Ok(ColumnInfo {
         name,
         ora_type,
@@ -112,6 +146,7 @@ fn decode_column(reader: &mut WireReader<'_>) -> Result<ColumnInfo, Error> {
         is_json: flags & FLAG_JSON != 0,
         is_oson: flags & FLAG_OSON != 0,
         fetch_ora_type,
+        type_name,
     })
 }
 
@@ -133,6 +168,7 @@ mod tests {
             is_json: false,
             is_oson: true,
             fetch_ora_type: ORA_TYPE_NUMBER,
+            type_name: Some("APP.POINT".to_owned()),
         }
     }
 
@@ -141,6 +177,11 @@ mod tests {
         let handle = CursorHandle {
             cursor_id: 77,
             columns: vec![column("ID"), column("NAME_é")],
+            stamp: CursorStamp {
+                owner: 1,
+                generation: 2,
+                token: 3,
+            },
         };
 
         let decoded = decode_handle(&encode_handle(&handle)).unwrap();

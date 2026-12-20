@@ -3,6 +3,7 @@ mod datetime;
 mod float;
 mod lob;
 mod number;
+mod object;
 #[cfg(feature = "serde-json")]
 mod oson;
 mod out;
@@ -30,14 +31,16 @@ pub(crate) use float::{
     decode_binary_double, decode_binary_float, encode_binary_double, encode_binary_float,
 };
 pub use lob::{Lob, LobKind};
-pub(crate) use lob::{
-    LobEncoding, decode_text as decode_lob_text, encode_text as encode_lob_text, text_units,
-};
+pub(crate) use lob::{LobEncoding, decode_text as decode_lob_text, encode_text as encode_lob_text};
 pub(crate) use number::{decode_number, encode_number};
+pub use object::{AttributeKind, ObjectImage, ObjectType, ObjectValue, ScalarKind};
+pub(crate) use object::{TypeCatalog, decode_object, scalar_kind};
+#[cfg(feature = "serde-json")]
+pub(crate) use oson::encode_oson;
 pub use out::{InOut, Out, OutValues};
 pub(crate) use rowid::{RowidParts, decode_urowid, encode_rowid};
-pub use vector::Vector;
 pub(crate) use vector::decode_vector;
+pub use vector::{SparseVector, Vector};
 
 const VARCHAR_BUFFER_FACTOR: u32 = 4;
 const NULL_BUFFER_CHARS: u32 = 1;
@@ -182,9 +185,14 @@ pub struct Column {
     pub(crate) max_size: u32,
     pub(crate) is_nullable: bool,
     pub(crate) is_locator: bool,
+    pub(crate) type_name: Option<String>,
 }
 
 impl Column {
+    pub fn type_name(&self) -> Option<&str> {
+        self.type_name.as_deref()
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -221,6 +229,7 @@ pub struct BindValue {
     pub(crate) csfrm: u8,
     pub(crate) buffer_size: u32,
     pub(crate) data: Option<Vec<u8>>,
+    pub(crate) is_preencoded: bool,
 }
 
 impl BindValue {
@@ -230,6 +239,17 @@ impl BindValue {
             csfrm,
             buffer_size,
             data,
+            is_preencoded: false,
+        }
+    }
+
+    pub(crate) fn preencoded(ora_type: u8, wire: Vec<u8>) -> Self {
+        Self {
+            ora_type,
+            csfrm: 0,
+            buffer_size: 0,
+            data: Some(wire),
+            is_preencoded: true,
         }
     }
 
@@ -268,6 +288,7 @@ impl BindValue {
 
     pub(crate) fn is_long(&self, max_string_size: u32) -> bool {
         match self.ora_type {
+            ORA_TYPE_JSON | ORA_TYPE_VECTOR => false,
             ORA_TYPE_VARCHAR | ORA_TYPE_CHAR => self.buffer_size > max_string_size,
             ORA_TYPE_LONG | ORA_TYPE_LONG_RAW => true,
             _ => self.buffer_size > max_string_size,
@@ -289,16 +310,18 @@ impl Column {
             max_size: bind.buffer_size,
             is_nullable: true,
             is_locator: out::is_locator_type(bind.ora_type),
+            type_name: None,
         }
     }
 }
 
-pub(crate) fn check_supported(column: &Column) -> Result<(), Error> {
+pub(crate) fn check_supported<T: FromSql>(column: &Column) -> Result<(), Error> {
     match column.oracle_type {
+        OracleType::Object if T::accepts_object() => Ok(()),
         OracleType::Object | OracleType::Unknown(_) => Err(Error::new(
             ErrorKind::Unsupported,
             format!(
-                "column {} has a type relate cannot decode ({:?}); select its attributes or serialise it to JSON in SQL",
+                "column {} has a type relate cannot decode into this Rust type ({:?}); decode objects as ObjectImage and XMLTYPE as String",
                 column.name, column.oracle_type
             ),
         )
@@ -311,6 +334,10 @@ pub trait FromSql: Sized {
     fn from_sql(column: &Column, raw: Option<&[u8]>) -> Result<Self, Error>;
 
     fn accepts_locator() -> bool {
+        false
+    }
+
+    fn accepts_object() -> bool {
         false
     }
 }
@@ -394,12 +421,29 @@ impl<T: FromSql> FromSql for Option<T> {
     fn accepts_locator() -> bool {
         T::accepts_locator()
     }
+
+    fn accepts_object() -> bool {
+        T::accepts_object()
+    }
 }
 
 impl FromSql for String {
+    fn accepts_object() -> bool {
+        true
+    }
+
     fn from_sql(column: &Column, raw: Option<&[u8]>) -> Result<Self, Error> {
         let raw = require(column, raw)?;
         match column.oracle_type {
+            OracleType::Object if object::is_xml_column(column) => object::decode_xml(raw),
+            OracleType::Object => Err(Error::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "column {} is an object type; decode it as ObjectImage",
+                    column.name
+                ),
+            )
+            .with_connection_usable(true)),
             kind if kind.is_text() => decode_text(column, raw),
             OracleType::Rowid | OracleType::Urowid => decode_text(column, raw),
             OracleType::Number | OracleType::BinaryInteger => Ok(decode_number(raw)?.to_string()),
@@ -791,6 +835,7 @@ mod tests {
             max_size: 0,
             is_nullable: true,
             is_locator: false,
+            type_name: None,
         }
     }
 

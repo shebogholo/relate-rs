@@ -84,6 +84,21 @@ impl StatementCache {
         evicted
     }
 
+    pub fn drain_cursors(&mut self) -> Vec<u32> {
+        self.entries
+            .drain()
+            .filter_map(|(_, mut entry)| entry.forget_cursor())
+            .collect()
+    }
+
+    pub fn owns_cursor(&self, cursor_id: u32) -> bool {
+        cursor_id != 0
+            && self
+                .entries
+                .values()
+                .any(|entry| entry.cursor_id == cursor_id)
+    }
+
     fn oldest_key(&self) -> Option<String> {
         self.entries
             .iter()

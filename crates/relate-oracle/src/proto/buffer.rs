@@ -7,6 +7,7 @@ use super::constants::{
 
 pub const DEFAULT_MAX_VALUE_SIZE: usize = 64 * 1024 * 1024;
 const MAX_CHUNKS: usize = 1 << 20;
+const MAX_CHUNKS_PER_MESSAGE: usize = 1 << 20;
 
 #[derive(Debug)]
 pub enum DecodeError {
@@ -31,6 +32,9 @@ pub struct Reader<'a> {
     data: &'a [u8],
     position: usize,
     max_value_size: usize,
+    needed: usize,
+    is_scan_only: bool,
+    chunks_seen: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -43,7 +47,38 @@ impl<'a> Reader<'a> {
             data,
             position: 0,
             max_value_size,
+            needed: 0,
+            is_scan_only: false,
+            chunks_seen: 0,
         }
+    }
+
+    pub fn is_scan_only(&self) -> bool {
+        self.is_scan_only
+    }
+
+    pub fn needed(&self) -> usize {
+        self.needed
+    }
+
+    pub fn note_needed(&mut self, needed: usize) {
+        self.needed = self.needed.max(needed);
+    }
+
+    pub fn scan_only(&self) -> Self {
+        let mut probe = self.clone();
+        probe.is_scan_only = true;
+        probe
+    }
+
+    fn count_chunk(&mut self) -> Decoded<()> {
+        self.chunks_seen += 1;
+        if self.chunks_seen > MAX_CHUNKS_PER_MESSAGE {
+            return invalid(format!(
+                "server sent more than {MAX_CHUNKS_PER_MESSAGE} value chunks in one message"
+            ));
+        }
+        Ok(())
     }
 
     pub fn position(&self) -> usize {
@@ -63,10 +98,10 @@ impl<'a> Reader<'a> {
             .position
             .checked_add(len)
             .ok_or(DecodeError::Incomplete)?;
-        let slice = self
-            .data
-            .get(self.position..end)
-            .ok_or(DecodeError::Incomplete)?;
+        let Some(slice) = self.data.get(self.position..end) else {
+            self.note_needed(end);
+            return Err(DecodeError::Incomplete);
+        };
         self.position = end;
         Ok(slice)
     }
@@ -163,6 +198,7 @@ impl<'a> Reader<'a> {
         match first {
             0 | NULL_LENGTH_INDICATOR => Ok(None),
             LONG_LENGTH_INDICATOR => self.chunked().map(Some),
+            len if self.is_scan_only => self.skip(usize::from(len)).map(|()| Some(Vec::new())),
             len => self.raw(usize::from(len)).map(|slice| Some(slice.to_vec())),
         }
     }
@@ -176,7 +212,17 @@ impl<'a> Reader<'a> {
     }
 
     fn chunked(&mut self) -> Decoded<Vec<u8>> {
-        let total = self.clone().chunked_len()?;
+        let mut probe = self.clone();
+        let total = probe.chunked_len();
+        self.note_needed(probe.needed);
+        let total = total?;
+        if self.is_scan_only {
+            *self = Reader {
+                is_scan_only: true,
+                ..probe
+            };
+            return Ok(Vec::new());
+        }
         let mut out = Vec::with_capacity(total);
         for _ in 0..MAX_CHUNKS {
             let len = self.ub4()? as usize;
@@ -191,6 +237,7 @@ impl<'a> Reader<'a> {
     fn chunked_len(&mut self) -> Decoded<usize> {
         let mut total: usize = 0;
         for _ in 0..MAX_CHUNKS {
+            self.count_chunk()?;
             let len = self.ub4()? as usize;
             if len == 0 {
                 return Ok(total);
@@ -209,6 +256,7 @@ impl<'a> Reader<'a> {
 
     fn skip_chunked(&mut self) -> Decoded<()> {
         for _ in 0..MAX_CHUNKS {
+            self.count_chunk()?;
             let len = self.ub4()? as usize;
             if len == 0 {
                 return Ok(());

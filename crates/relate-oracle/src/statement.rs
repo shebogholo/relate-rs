@@ -173,6 +173,9 @@ impl Scanner {
             Some(ch) if ch.is_alphabetic() => Some(self.word().to_ascii_uppercase()),
             _ => None,
         };
+        if statement.kind == StatementKind::Ddl {
+            return;
+        }
         if let Some(name) = name {
             let is_duplicate = statement.bind_names.contains(&name);
             if !(statement.kind == StatementKind::Plsql && is_duplicate) {
@@ -252,6 +255,11 @@ mod tests {
     #[test]
     fn should_detectReturningInto_when_dmlReturnsValues() {
         assert!(parse("insert into t values (:1) returning id into :2").is_returning);
+        assert!(
+            parse("create or replace trigger t before insert on x for each row begin :new.id := :old.id; end;")
+                .bind_names
+                .is_empty()
+        );
         assert_eq!(
             parse("update t set a = :a where b = :b returning c, d into :c, :d").return_bind_start,
             Some(2)

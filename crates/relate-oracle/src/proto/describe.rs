@@ -18,6 +18,7 @@ pub struct ColumnInfo {
     pub is_json: bool,
     pub is_oson: bool,
     pub fetch_ora_type: u8,
+    pub type_name: Option<String>,
 }
 
 impl ColumnInfo {
@@ -30,6 +31,7 @@ impl ColumnInfo {
             max_size: self.max_size,
             is_nullable: self.is_nullable,
             is_locator: self.is_fetched_as_locator(),
+            type_name: self.type_name.clone(),
         }
     }
 
@@ -67,6 +69,14 @@ impl ColumnInfo {
     }
 }
 
+fn qualified_type_name(schema: Option<String>, name: Option<String>) -> Option<String> {
+    match (schema, name) {
+        (Some(schema), Some(name)) if !name.is_empty() => Some(format!("{schema}.{name}")),
+        (None, Some(name)) if !name.is_empty() => Some(name),
+        _ => None,
+    }
+}
+
 pub fn parse_column(reader: &mut Reader<'_>, caps: &Capabilities) -> Decoded<ColumnInfo> {
     let ora_type = reader.u8()?;
     let _flags = reader.u8()?;
@@ -89,8 +99,8 @@ pub fn parse_column(reader: &mut Reader<'_>, caps: &Capabilities) -> Decoded<Col
     let nullable = reader.u8()?;
     let _v7_name_len = reader.u8()?;
     let name = reader.str_with_length()?.unwrap_or_default();
-    let _schema = reader.str_with_length()?;
-    let _type_name = reader.str_with_length()?;
+    let schema = reader.str_with_length()?;
+    let type_name = reader.str_with_length()?;
     let _position = reader.ub2()?;
     let uds_flags = reader.ub4()?;
     skip_newer_fields(reader, caps)?;
@@ -106,6 +116,7 @@ pub fn parse_column(reader: &mut Reader<'_>, caps: &Capabilities) -> Decoded<Col
         is_json: uds_flags & UDS_FLAGS_IS_JSON != 0,
         is_oson: uds_flags & UDS_FLAGS_IS_OSON != 0,
         fetch_ora_type: ora_type,
+        type_name: qualified_type_name(schema, type_name),
     })
 }
 

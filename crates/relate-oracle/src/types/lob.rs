@@ -43,6 +43,25 @@ impl Lob {
         matches!(self.kind, LobKind::Clob | LobKind::NClob)
     }
 
+    pub fn bfile_name(&self) -> Result<(String, String), Error> {
+        if self.kind != LobKind::Bfile {
+            return Err(Error::decode("only a BFILE has a directory and file name"));
+        }
+        let mut reader = relate_common::wire::Reader::new(
+            self.value
+                .locator
+                .get(LOB_LOC_FIXED_OFFSET..)
+                .unwrap_or_default(),
+        );
+        let directory_len = usize::from(reader.u16_be()?);
+        let directory = String::from_utf8(reader.take(directory_len)?.to_vec())
+            .map_err(|_| Error::decode("BFILE directory name is not UTF-8"))?;
+        let file_len = usize::from(reader.u16_be()?);
+        let file = String::from_utf8(reader.take(file_len)?.to_vec())
+            .map_err(|_| Error::decode("BFILE file name is not UTF-8"))?;
+        Ok((directory, file))
+    }
+
     pub(crate) fn locator(&self) -> &[u8] {
         &self.value.locator
     }
@@ -75,6 +94,15 @@ impl Lob {
         let flag = |offset: usize| self.value.locator.get(offset).copied().unwrap_or(0);
         flag(LOB_LOC_OFFSET_FLAG_1) & LOB_LOC_FLAGS_ABSTRACT != 0
             || flag(LOB_LOC_OFFSET_FLAG_4) & LOB_LOC_FLAGS_TEMP != 0
+    }
+}
+
+impl Lob {
+    pub(crate) fn from_locator(kind: LobKind, encoded: &[u8]) -> Result<Self, Error> {
+        Ok(Self {
+            kind,
+            value: decode_locator(encoded)?,
+        })
     }
 }
 
@@ -138,13 +166,6 @@ pub(crate) fn decode_text(encoding: LobEncoding, raw: &[u8]) -> Result<String, E
     }
 }
 
-pub(crate) fn text_units(encoding: LobEncoding, text: &str) -> u64 {
-    match encoding {
-        LobEncoding::Utf16Be | LobEncoding::Utf16Le => text.encode_utf16().count() as u64,
-        LobEncoding::Utf8 | LobEncoding::Binary => text.chars().count() as u64,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,11 +183,5 @@ mod tests {
 
             assert_eq!(decoded, text);
         }
-    }
-
-    #[test]
-    fn should_countUtf16Units_when_textHasSurrogates() {
-        assert_eq!(text_units(LobEncoding::Utf16Be, "a🦀"), 3);
-        assert_eq!(text_units(LobEncoding::Utf8, "a🦀"), 2);
     }
 }

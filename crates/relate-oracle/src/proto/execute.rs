@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use super::buffer::{Decoded, Reader, Writer, invalid};
+use super::buffer::{DecodeError, Decoded, Reader, Writer, invalid};
 use super::capabilities::Capabilities;
 use super::constants::*;
 use super::cursor::{parse_cursor_value, skip_object_value};
@@ -39,6 +39,14 @@ pub struct ExecuteRequest<'a> {
     pub defines: Option<&'a [ColumnInfo]>,
     pub cursors_to_close: &'a [u32],
     pub batch: BatchOptions<'a>,
+    pub scroll: Option<ScrollRequest>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollRequest {
+    pub orientation: u32,
+    pub position: u32,
+    pub is_operation: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -67,9 +75,10 @@ impl ExecuteRequest<'_> {
     fn options(&self) -> u32 {
         let mut options = 0;
         let bind_count = self.bind_count();
+        let is_scroll_operation = self.scroll.is_some_and(|scroll| scroll.is_operation);
         if self.defines.is_some() {
             options |= EXEC_OPTION_DEFINE;
-        } else {
+        } else if !is_scroll_operation {
             options |= EXEC_OPTION_EXECUTE;
         }
         if self.needs_parse() {
@@ -83,7 +92,7 @@ impl ExecuteRequest<'_> {
         } else if bind_count > 0 {
             options |= EXEC_OPTION_PLSQL_BIND;
         }
-        if bind_count > 0 {
+        if bind_count > 0 && !is_scroll_operation {
             options |= EXEC_OPTION_BIND;
         }
         if self.batch.has_batch_errors {
@@ -99,6 +108,9 @@ impl ExecuteRequest<'_> {
         }
         if self.batch.has_row_counts {
             flags |= EXEC_FLAGS_DML_ROWCOUNTS;
+        }
+        if self.scroll.is_some() {
+            flags |= EXEC_FLAGS_SCROLLABLE | EXEC_FLAGS_NO_CANCEL_ON_EOF;
         }
         flags
     }
@@ -200,8 +212,8 @@ pub fn execute_request(
     writer.ub4(u32::from(is_query));
     writer.ub4(0);
     writer.ub4(request.exec_flags());
-    writer.ub4(0);
-    writer.ub4(0);
+    writer.ub4(request.scroll.map_or(0, |scroll| scroll.orientation));
+    writer.ub4(request.scroll.map_or(0, |scroll| scroll.position));
     writer.ub4(0);
     match request.defines {
         Some(defines) => write_define_metadata(&mut writer, caps, defines),
@@ -297,9 +309,12 @@ fn write_binds(writer: &mut Writer, caps: &Capabilities, request: &ExecuteReques
             ColumnMetadata {
                 ora_type: bind.ora_type,
                 csfrm: bind.csfrm,
-                buffer_size: bind.buffer_size,
+                buffer_size: match lob_prefetch_length(bind.ora_type) {
+                    0 => bind.buffer_size,
+                    length => length,
+                },
                 cont_flag: lob_flag(bind.ora_type),
-                prefetch_length: 0,
+                prefetch_length: lob_prefetch_length(bind.ora_type),
             },
         );
     }
@@ -349,6 +364,7 @@ fn write_bind_row(
 
 fn write_bind_value(writer: &mut Writer, bind: &BindValue) {
     match &bind.data {
+        Some(data) if bind.is_preencoded => writer.raw(data),
         Some(data) => writer.bytes_with_length(data),
         None if bind.ora_type == ORA_TYPE_BOOLEAN => {
             writer.u8(ESCAPE_CHAR);
@@ -384,7 +400,7 @@ pub struct ExecuteHandler {
     pub truncated_column: Option<String>,
     pub needs_flush_out_binds: bool,
     pub return_bind_start: Option<usize>,
-    pub returned: Vec<Vec<Option<Bytes>>>,
+    pub returned: Vec<Vec<Vec<Option<Bytes>>>>,
     pub has_row_counts: bool,
     pub row_counts: Vec<u64>,
 }
@@ -421,7 +437,10 @@ impl ExecuteHandler {
             .skip(start)
             .map(|bind| bind.ora_type)
             .collect();
-        self.returned = Vec::with_capacity(types.len());
+        if self.returned.len() >= MAX_BINDS as usize * IO_VECTOR_REQUEST_MULTIPLIER as usize {
+            return invalid("server sent more RETURNING results than executions");
+        }
+        let mut execution = Vec::with_capacity(types.len());
         for ora_type in types {
             let count = reader.ub4()?;
             if count > MAX_RETURNED_ROWS {
@@ -433,8 +452,9 @@ impl ExecuteHandler {
             for _ in 0..count {
                 values.push(parse_out_value(reader, ora_type, caps)?);
             }
-            self.returned.push(values);
+            execution.push(values);
         }
+        self.returned.push(execution);
         Ok(())
     }
 
@@ -446,6 +466,15 @@ impl ExecuteHandler {
     }
 
     fn parse_query_row(&self, reader: &mut Reader<'_>, caps: &Capabilities) -> Decoded<ParsedRow> {
+        let mut probe = reader.scan_only();
+        if let Err(DecodeError::Incomplete) = self.parse_row_values(&mut probe, caps) {
+            reader.note_needed(probe.needed());
+            return Err(DecodeError::Incomplete);
+        }
+        self.parse_row_values(reader, caps)
+    }
+
+    fn parse_row_values(&self, reader: &mut Reader<'_>, caps: &Capabilities) -> Decoded<ParsedRow> {
         let Some(columns) = &self.columns else {
             return invalid("server sent row data before describing the columns");
         };
@@ -685,18 +714,23 @@ fn parse_fetch_value(
             is_truncated: false,
         });
     }
+    let mut is_truncated = false;
     let (value, is_locator) = match fetch_type {
         ORA_TYPE_ROWID => (parse_rowid_value(reader)?, false),
         ORA_TYPE_UROWID => (parse_urowid_value(reader)?, false),
-        ORA_TYPE_CLOB | ORA_TYPE_BLOB | ORA_TYPE_BFILE => {
-            (parse_locator_value(reader, fetch_type)?, true)
+        ORA_TYPE_CLOB | ORA_TYPE_BLOB | ORA_TYPE_BFILE => (
+            parse_locator_value(reader, fetch_type)?,
+            fetch_type != ORA_TYPE_BFILE,
+        ),
+        ORA_TYPE_JSON | ORA_TYPE_VECTOR => {
+            let (value, is_short) = parse_prefetched_lob(reader)?;
+            is_truncated = is_short;
+            (value, false)
         }
-        ORA_TYPE_JSON | ORA_TYPE_VECTOR => (parse_prefetched_lob(reader)?, false),
         ORA_TYPE_CURSOR => (parse_cursor_value(reader, caps)?, false),
         ORA_TYPE_OBJECT => (skip_object_value(reader)?, false),
         _ => (reader.bytes()?.map(Bytes::from), false),
     };
-    let mut is_truncated = false;
     if matches!(fetch_type, ORA_TYPE_LONG | ORA_TYPE_LONG_RAW) {
         let _indicator = reader.sb4()?;
         is_truncated = reader.ub4()? == ERR_COLUMN_TRUNCATED;
@@ -753,19 +787,104 @@ fn parse_urowid_value(reader: &mut Reader<'_>) -> Decoded<Option<Bytes>> {
     }
 }
 
-fn parse_prefetched_lob(reader: &mut Reader<'_>) -> Decoded<Option<Bytes>> {
+fn parse_prefetched_lob(reader: &mut Reader<'_>) -> Decoded<(Option<Bytes>, bool)> {
     if reader.ub4()? == 0 {
-        return Ok(None);
+        return Ok((None, false));
     }
-    let _size = reader.ub8()?;
+    let size = reader.ub8()?;
     let _chunk_size = reader.ub4()?;
     let data = reader.bytes()?;
     let _locator = reader.bytes()?;
-    Ok(data.map(Bytes::from))
+    let received = data.as_ref().map_or(0, Vec::len) as u64;
+    let is_truncated = received < size && !reader.is_scan_only();
+    Ok((data.map(Bytes::from), is_truncated))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn should_flagTruncation_when_prefetchedJsonIsShorterThanDeclared() {
+        let mut writer = Writer::new();
+        writer.ub4(1);
+        writer.ub8(100);
+        writer.ub4(8132);
+        writer.bytes_with_length(b"abc");
+        writer.bytes_with_length(&[1, 2]);
+        let data = writer.into_inner().to_vec();
+
+        let (value, is_truncated) = parse_prefetched_lob(&mut Reader::new(&data)).unwrap();
+
+        assert_eq!(value.as_deref(), Some(&b"abc"[..]));
+        assert!(is_truncated);
+    }
+
+    fn varchar_column(index: usize) -> ColumnInfo {
+        ColumnInfo {
+            name: format!("C{index}"),
+            ora_type: ORA_TYPE_VARCHAR,
+            csfrm: 1,
+            precision: 0,
+            scale: 0,
+            buffer_size: 32767,
+            max_size: 32767,
+            is_nullable: true,
+            is_json: false,
+            is_oson: false,
+            fetch_ora_type: ORA_TYPE_VARCHAR,
+            type_name: None,
+        }
+    }
+
+    #[test]
+    fn should_parseWideRowInLinearTime_when_rowArrivesPacketByPacket() {
+        use crate::proto::response::{Outcome, feed};
+        const COLUMNS: usize = 1000;
+        const PACKET: usize = 8 * 1024;
+        let columns: Arc<[ColumnInfo]> = (0..COLUMNS).map(varchar_column).collect();
+        let mut writer = Writer::new();
+        writer.u8(MSG_TYPE_ROW_DATA);
+        for _ in 0..COLUMNS {
+            writer.bytes_with_length(&[b'x'; 32767]);
+        }
+        let data = writer.into_inner().to_vec();
+        let caps = Capabilities::new();
+        let mut handler = ExecuteHandler::for_query(Some(columns));
+        let mut outcome = Outcome::default();
+        let mut pending: Vec<u8> = Vec::new();
+        let started = std::time::Instant::now();
+
+        for packet in data.chunks(PACKET) {
+            pending.extend_from_slice(packet);
+            let progress = feed(&mut handler, &mut outcome, &pending, &caps).unwrap();
+            pending.drain(..progress.consumed);
+        }
+
+        assert_eq!(handler.rows.len(), 1);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn should_refuseMessage_when_chunkCountIsExcessive() {
+        let mut data = vec![MSG_TYPE_ROW_DATA, LONG_LENGTH_INDICATOR];
+        for _ in 0..(1 << 20) + 1 {
+            data.extend_from_slice(&[1, 1, b'x']);
+        }
+        data.push(0);
+        let columns: Arc<[ColumnInfo]> = vec![varchar_column(0)].into();
+        let mut handler = ExecuteHandler::for_query(Some(columns));
+        let mut outcome = crate::proto::response::Outcome::default();
+        let mut caps = Capabilities::new();
+        caps.max_value_size = usize::MAX;
+
+        let result = crate::proto::response::feed(&mut handler, &mut outcome, &data, &caps);
+
+        assert!(result.is_err());
+    }
+
     use super::*;
     use crate::proto::response::{Outcome, feed};
 
@@ -782,6 +901,7 @@ mod tests {
             is_json: false,
             is_oson: false,
             fetch_ora_type: ORA_TYPE_NUMBER,
+            type_name: None,
         }
     }
 
@@ -828,6 +948,7 @@ mod tests {
             prefetch_rows: 50,
             defines: None,
             cursors_to_close: &[],
+            scroll: None,
             batch: BatchOptions::default(),
         };
 

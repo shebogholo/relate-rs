@@ -41,7 +41,10 @@ impl Connection {
         self.ensure_usable().await?;
         self.is_lob_locator_mode = is_lob_locator_mode;
         let timeout = timeout.or(self.config.statement_timeout);
-        let keyword = statement::parse(first_words(sql)).keyword;
+        let prefix = statement::parse(first_words(sql));
+        self.is_cancel_conclusive =
+            matches!(prefix.kind, StatementKind::Query | StatementKind::Dml);
+        let keyword = prefix.keyword;
         let span = self.span(&keyword, Some(sql));
         let call = async {
             self.is_busy = true;
@@ -117,6 +120,8 @@ impl Connection {
 
     pub async fn fetch_cursor(&mut self, cursor: RefCursor) -> Result<Vec<Row>, Error> {
         self.ensure_usable().await?;
+        self.claim_cursor(&cursor)?;
+        self.is_cancel_conclusive = true;
         let span = self.span(CURSOR_OPERATION, None);
         let timeout = self.config.statement_timeout;
         let call = async {
@@ -135,8 +140,10 @@ impl Connection {
         }
     }
 
-    pub fn close_cursor(&mut self, cursor: RefCursor) {
-        self.cursors_to_close.push(cursor.cursor_id());
+    pub fn close_cursor(&mut self, cursor: RefCursor) -> Result<(), Error> {
+        self.claim_cursor(&cursor)?;
+        self.queue_cursor_close(cursor.cursor_id());
+        Ok(())
     }
 
     async fn fetch_cursor_rows(&mut self, cursor: &RefCursor) -> Result<Vec<Row>, Error> {
@@ -152,9 +159,7 @@ impl Connection {
             self.fetch_rest(&mut entry, handler, true).await?
         };
         self.in_flight_cursor = None;
-        if entry.cursor_id != 0 && !self.is_closed {
-            self.cursors_to_close.push(entry.cursor_id);
-        }
+        self.queue_cursor_close(entry.cursor_id);
         match step {
             Step::Done(StatementOutput::Rows(rows)) => Ok(rows),
             Step::Failed(error) => Err(error),
@@ -186,6 +191,14 @@ impl Connection {
         }
         let evicted = self.cache.put(sql.to_owned(), entry);
         self.cursors_to_close.extend(evicted);
+    }
+
+    pub(crate) fn encode_binds_for(
+        &self,
+        parsed: &statement::ParsedStatement,
+        params: Params<'_>,
+    ) -> Result<Vec<BindValue>, Error> {
+        self.encode_binds(&parsed.bind_names, parsed.kind, params)
     }
 
     fn encode_binds(
@@ -265,6 +278,7 @@ impl Connection {
             },
             defines: None,
             cursors_to_close: &cursors,
+            scroll: None,
             batch: BatchOptions {
                 return_bind_start,
                 ..BatchOptions::default()
@@ -288,20 +302,25 @@ impl Connection {
         if let Some(step) = self.failure_step(entry, &info, is_query) {
             return Ok(step);
         }
-        if handler.needs_flush_out_binds {
-            return Ok(Step::Failed(
-                Error::new(
-                    ErrorKind::Unsupported,
-                    "LOB OUT binds are not supported yet",
-                )
-                .with_connection_usable(true),
-            ));
-        }
         if kind == StatementKind::Plsql {
             let implicit_results = std::mem::take(&mut handler.implicit_results)
                 .into_iter()
-                .map(|result| RefCursor::new(u32::from(result.cursor_id), result.columns))
+                .map(|result| {
+                    let cursor_id = u32::from(result.cursor_id);
+                    RefCursor::new(
+                        cursor_id,
+                        result.columns,
+                        self.issue_cursor_stamp(cursor_id),
+                    )
+                })
                 .collect();
+            for (bind, value) in binds.iter().zip(handler.out_values.iter_mut()) {
+                if bind.ora_type == ORA_TYPE_CURSOR
+                    && let Some(raw) = value
+                {
+                    *raw = self.stamp_cursor_value(raw)?;
+                }
+            }
             let values = OutValues::new(
                 binds,
                 handler.bind_directions.as_deref(),
@@ -312,7 +331,9 @@ impl Connection {
         }
         if let Some(start) = return_bind_start {
             let names = entry.parsed.bind_names.get(start..).unwrap_or_default();
-            return returning_rows(binds, start, names, handler.returned).map(Step::Done);
+            let execution = handler.returned.into_iter().next().unwrap_or_default();
+            return returning_rows(binds, start, names, execution)
+                .map(|rows| Step::Done(StatementOutput::Rows(rows)));
         }
         if !is_query {
             return Ok(Step::Done(StatementOutput::Count(info.row_count)));
@@ -396,6 +417,7 @@ impl Connection {
             prefetch_rows: self.config.prefetch_rows,
             defines: Some(&defined),
             cursors_to_close: &cursors,
+            scroll: None,
             batch: BatchOptions::default(),
         };
         let body = execute_request(&self.caps, &mut self.sequence, &request);
@@ -451,6 +473,19 @@ impl Connection {
             ));
         }
         let columns = public_columns(entry, &handler);
+        let cursor_columns: Vec<usize> = columns
+            .iter()
+            .enumerate()
+            .filter(|(_, column)| column.oracle_type() == crate::types::OracleType::Cursor)
+            .map(|(index, _)| index)
+            .collect();
+        for row in &mut handler.rows {
+            for index in &cursor_columns {
+                if let Some(Some(raw)) = row.get_mut(*index) {
+                    *raw = self.stamp_cursor_value(raw)?;
+                }
+            }
+        }
         let rows = handler
             .rows
             .into_iter()
@@ -460,12 +495,12 @@ impl Connection {
     }
 }
 
-fn returning_rows(
+pub(crate) fn returning_rows(
     binds: &[BindValue],
     start: usize,
     names: &[String],
     returned: Vec<Vec<Option<bytes::Bytes>>>,
-) -> Result<StatementOutput, Error> {
+) -> Result<Vec<Row>, Error> {
     let columns: Arc<[Column]> = binds
         .iter()
         .skip(start)
@@ -476,7 +511,8 @@ fn returning_rows(
     if returned.iter().any(|values| values.len() != row_count) {
         return Err(Error::protocol(
             "server returned different row counts for the RETURNING binds",
-        ));
+        )
+        .with_outcome_unknown(true));
     }
     let mut columns_of_values: Vec<std::vec::IntoIter<Option<bytes::Bytes>>> =
         returned.into_iter().map(Vec::into_iter).collect();
@@ -489,7 +525,7 @@ fn returning_rows(
             Row::new(columns.clone(), values)
         })
         .collect();
-    Ok(StatementOutput::Rows(rows))
+    Ok(rows)
 }
 
 fn needs_define(entry: &CachedStatement) -> bool {

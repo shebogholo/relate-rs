@@ -69,6 +69,13 @@ pub struct Connection {
     pub(crate) needs_rollback: bool,
     pub(crate) in_flight_cursor: Option<u32>,
     pub(crate) is_lob_locator_mode: bool,
+    pub(crate) connection_id: u64,
+    pub(crate) is_cancel_conclusive: bool,
+    pub(crate) must_close: bool,
+    pub(crate) object_types: crate::types::TypeCatalog,
+    pub(crate) session_generation: u64,
+    pub(crate) next_cursor_token: u64,
+    pub(crate) live_cursors: std::collections::HashMap<u32, u64>,
     pub(crate) unconfirmed_closes: Vec<u32>,
     pub(crate) abandon_outcome: AbandonOutcome,
     pub(crate) in_flight: Option<InFlight>,
@@ -202,17 +209,40 @@ impl Connection {
             return;
         }
         let deadline = self.config.recovery_timeout;
-        let logoff = async {
+        let rollback = async {
             self.recover().await?;
             self.is_busy = true;
-            let result = self.simple_call(FUNC_LOGOFF).await;
+            let result = self.simple_call(FUNC_ROLLBACK).await;
             self.is_busy = false;
             result
         };
-        match tokio::time::timeout(deadline, logoff).await {
-            Ok(Ok(())) => tracing::debug!("oracle session logged off"),
-            Ok(Err(error)) => tracing::debug!(%error, "oracle logoff failed; closing the socket"),
-            Err(_) => tracing::debug!("oracle logoff timed out; closing the socket"),
+        let is_rolled_back = match tokio::time::timeout(deadline, rollback).await {
+            Ok(Ok(())) => true,
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "rollback before logoff failed; dropping the socket so the server rolls back");
+                false
+            }
+            Err(_) => {
+                tracing::debug!(
+                    "rollback before logoff timed out; dropping the socket so the server rolls back"
+                );
+                false
+            }
+        };
+        if is_rolled_back && !self.is_closed {
+            let logoff = async {
+                self.is_busy = true;
+                let result = self.simple_call(FUNC_LOGOFF).await;
+                self.is_busy = false;
+                result
+            };
+            match tokio::time::timeout(deadline, logoff).await {
+                Ok(Ok(())) => tracing::debug!("oracle session logged off"),
+                Ok(Err(error)) => {
+                    tracing::debug!(%error, "oracle logoff failed; closing the socket")
+                }
+                Err(_) => tracing::debug!("oracle logoff timed out; closing the socket"),
+            }
         }
         self.mark_closed("closed by the application");
         self.transport.shutdown().await;
@@ -285,6 +315,7 @@ impl Connection {
 
     async fn simple_operation(&mut self, function: u8, name: &'static str) -> Result<(), Error> {
         self.ensure_usable().await?;
+        self.is_cancel_conclusive = false;
         let span = self.span(name, None);
         let timeout = self.config.statement_timeout;
         let call = async {

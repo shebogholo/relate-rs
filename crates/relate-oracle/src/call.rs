@@ -76,7 +76,9 @@ impl Connection {
             Err(error) => {
                 let reached = self.transport.has_sent_request_bytes();
                 self.mark_closed("transport or protocol error");
-                Err(error.with_reached_server(reached))
+                Err(error
+                    .with_reached_server(reached)
+                    .with_outcome_unknown(reached))
             }
         }
     }
@@ -88,6 +90,9 @@ impl Connection {
             .ok_or_else(|| Error::protocol("call finished without a call in flight"))?;
         self.is_awaiting_response = false;
         self.absorb(&flight.outcome);
+        if self.must_close {
+            self.mark_closed("the server announced that the session is ending");
+        }
         Ok((flight.outcome, flight.handler))
     }
 
@@ -104,13 +109,17 @@ impl Connection {
                         ));
                     }
                     if self.feed_in_flight(&packet)? {
+                        if self.take_flush_request() {
+                            self.send_flush_out_binds().await?;
+                            continue;
+                        }
                         return Ok(());
                     }
                 }
                 PACKET_TYPE_MARKER if self.is_after_reset => {}
                 PACKET_TYPE_MARKER => {
                     self.reset(packet.marker_type()).await?;
-                    self.pending.clear();
+                    self.clear_pending();
                 }
                 PACKET_TYPE_CONTROL => self.process_control(&packet)?,
                 other => {
@@ -198,15 +207,11 @@ impl Connection {
                     .skip(CONTROL_ERROR_SKIP)
                     .and_then(|()| reader.u32_be())
                     .map_err(|_| Error::protocol("inband notification is truncated"))?;
-                match number {
-                    0 | ERR_SESSION_SHUTDOWN | ERR_INBAND_MESSAGE => Ok(()),
-                    other => Err(Error::new(
-                        ErrorKind::ConnectionLost,
-                        format!(
-                            "server sent notification ORA-{other:05} and the session can no longer be used"
-                        ),
-                    )),
+                if notification_ends_session(number)? {
+                    tracing::debug!(number, "server announced that the session is ending");
+                    self.must_close = true;
                 }
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -234,7 +239,12 @@ impl Connection {
                 result?;
                 return self.settle_abandoned();
             }
-            self.send_break().await?;
+            if self.is_resetting {
+                self.wait_for_reset().await?;
+                self.clear_pending();
+            } else {
+                self.send_break().await?;
+            }
         }
         self.receive_in_flight().await?;
         if !self.has_reset_since_break {
@@ -243,13 +253,46 @@ impl Connection {
         self.settle_abandoned()
     }
 
+    fn take_flush_request(&mut self) -> bool {
+        let Some(flight) = self.in_flight.as_mut() else {
+            return false;
+        };
+        let CallHandler::Execute(handler) = &mut flight.handler else {
+            return false;
+        };
+        if !handler.needs_flush_out_binds {
+            return false;
+        }
+        handler.needs_flush_out_binds = false;
+        flight.outcome.is_done = false;
+        flight.outcome.resume_at = 0;
+        true
+    }
+
+    async fn send_flush_out_binds(&mut self) -> Result<(), Error> {
+        self.pending.clear();
+        self.transport.queue_data(&[MSG_TYPE_FLUSH_OUT_BINDS]);
+        self.transport.flush().await
+    }
+
+    fn clear_pending(&mut self) {
+        self.pending.clear();
+        if let Some(flight) = self.in_flight.as_mut() {
+            flight.outcome.resume_at = 0;
+        }
+    }
+
     async fn await_break_acknowledgement(&mut self) -> Result<(), Error> {
-        let (outcome, handler) = self.finish_in_flight()?;
+        let (_, handler) = self.finish_in_flight()?;
         if self.is_urgent_break {
             self.transport.queue_marker(MARKER_TYPE_INTERRUPT);
             self.transport.flush().await?;
         }
-        self.in_flight = Some(InFlight { handler, outcome });
+        self.clear_pending();
+        self.in_flight = Some(InFlight {
+            handler,
+            outcome: Outcome::default(),
+        });
         self.is_awaiting_response = true;
         self.receive_in_flight().await
     }
@@ -270,7 +313,7 @@ impl Connection {
     fn settle_abandoned(&mut self) -> Result<(), Error> {
         let (outcome, _) = self.finish_in_flight()?;
         let number = outcome.error.as_ref().map_or(0, |info| info.number);
-        self.abandon_outcome = if number == ERR_USER_CANCELLED {
+        self.abandon_outcome = if number == ERR_USER_CANCELLED && self.is_cancel_conclusive {
             AbandonOutcome::Cancelled
         } else {
             AbandonOutcome::Unknown
@@ -308,8 +351,29 @@ impl Connection {
     }
 }
 
+pub(crate) fn notification_ends_session(number: u32) -> Result<bool, Error> {
+    match number {
+        0 => Ok(false),
+        ERR_SESSION_SHUTDOWN | ERR_INBAND_MESSAGE => Ok(true),
+        other => Err(Error::new(
+            ErrorKind::ConnectionLost,
+            format!(
+                "server sent notification ORA-{other:05} and the session can no longer be used"
+            ),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn should_endSession_when_serverAnnouncesShutdownOrInbandMessage() {
+        assert!(!super::notification_ends_session(0).unwrap());
+        assert!(super::notification_ends_session(12572).unwrap());
+        assert!(super::notification_ends_session(12573).unwrap());
+        assert!(super::notification_ends_session(28).is_err());
+    }
+
     use std::future::Future;
     use std::sync::Arc;
     use std::time::Duration;
@@ -505,6 +569,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn should_closeAfterResponse_when_serverAnnouncesSessionShutdown() {
+        let (mut conn, mut server) = pair().await;
+        let script = async {
+            server.read_packet().await;
+            let mut payload = CONTROL_TYPE_INBAND_NOTIFICATION.to_be_bytes().to_vec();
+            payload.extend_from_slice(&[0; super::CONTROL_ERROR_SKIP]);
+            payload.extend_from_slice(&ERR_SESSION_SHUTDOWN.to_be_bytes());
+            server.send_control(&payload).await;
+            server.send_data(0, &STATUS_OK).await;
+        };
+
+        let (result, ()) = within(async { tokio::join!(conn.ping(), script) }).await;
+
+        result.unwrap();
+        assert_eq!(conn.state(), ConnectionState::Closed);
+        assert_eq!(
+            conn.ping().await.unwrap_err().kind(),
+            ErrorKind::ConnectionLost
+        );
+    }
+
+    #[tokio::test]
+    async fn should_sendFlushAndKeepReading_when_serverAsksToFlushOutBinds() {
+        let (mut conn, mut server) = pair().await;
+        let script = async {
+            server.read_packet().await;
+            server.send_data(0, &[MSG_TYPE_FLUSH_OUT_BINDS]).await;
+            let flush = server.read_packet().await;
+            assert_eq!(flush.data_body().as_ref(), &[MSG_TYPE_FLUSH_OUT_BINDS]);
+            server.send_data(0, &STATUS_OK).await;
+        };
+
+        let (result, ()) =
+            within(async { tokio::join!(conn.call("begin null; end;", &[]), script) }).await;
+
+        result.unwrap();
+        assert_eq!(conn.state(), ConnectionState::Ready);
+    }
+
+    #[tokio::test]
     async fn should_closeConnection_when_serverSendsEndOfFile() {
         let (mut conn, mut server) = pair().await;
         let script = async {
@@ -620,6 +724,68 @@ mod tests {
         assert_eq!(conn.state(), ConnectionState::Ready);
         let next = async {
             server.read_packet().await;
+            server.send_data(0, &STATUS_OK).await;
+        };
+        let (result, ()) = within(async { tokio::join!(conn.ping(), next) }).await;
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn should_readWholeAcknowledgement_when_itSpansSeveralPackets() {
+        let (mut conn, mut server) = pair().await;
+        within(abandon_after_request(&mut conn, &mut server)).await;
+        let script = async {
+            server.expect_marker(MARKER_TYPE_INTERRUPT).await;
+            server.send_data(0, &STATUS_OK).await;
+            server.send_marker(MARKER_TYPE_RESET).await;
+            server.expect_marker(MARKER_TYPE_RESET).await;
+            let body = error_message(
+                &Capabilities::new(),
+                USER_CANCEL,
+                "ORA-01013: user requested cancel",
+                0,
+                0,
+            );
+            let (first, second) = body.split_at(body.len() / 2);
+            server.send_data(0, first).await;
+            server.send_data(0, second).await;
+            server
+        };
+
+        let (result, mut server) = within(async { tokio::join!(conn.recover(), script) }).await;
+
+        result.unwrap();
+        let next = async {
+            server.read_packet().await;
+            server.send_data(0, &STATUS_OK).await;
+        };
+        let (result, ()) = within(async { tokio::join!(conn.ping(), next) }).await;
+        result.unwrap();
+        assert_eq!(conn.state(), ConnectionState::Ready);
+    }
+
+    #[tokio::test]
+    async fn should_finishResetBeforeBreaking_when_graceEndsDuringReset() {
+        let (mut conn, mut server) = pair().await;
+        within(abandon_after_request(&mut conn, &mut server)).await;
+        let script = async {
+            server.send_marker(MARKER_TYPE_BREAK).await;
+            server.expect_marker(MARKER_TYPE_RESET).await;
+            tokio::time::sleep(super::DRAIN_GRACE * 3).await;
+            server.send_marker(MARKER_TYPE_RESET).await;
+            server.send_cancel_error().await;
+            server
+        };
+
+        let (result, mut server) = within(async { tokio::join!(conn.recover(), script) }).await;
+
+        result.unwrap();
+        let next = async {
+            let packet = server.read_packet().await;
+            assert_eq!(
+                packet.kind, PACKET_TYPE_DATA,
+                "client sent a marker out of order"
+            );
             server.send_data(0, &STATUS_OK).await;
         };
         let (result, ()) = within(async { tokio::join!(conn.ping(), next) }).await;

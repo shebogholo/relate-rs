@@ -6,7 +6,25 @@ This file records notable changes. It follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 ### Fixed
+
+- Oracle: `Connection::close` rolled back nothing before logoff, so Oracle
+  committed uncommitted work; it now rolls back first and drops the socket if
+  that fails.
+- Oracle: a stale or copied `RefCursor` could fetch another cursor's rows;
+  cursors are now tied to their connection and session and used once.
+- Oracle: crafted JSON values could make the decoder use exponential time and
+  memory; decoding is bounded by the input size.
+- Oracle: wide rows and LOB reads are parsed in linear time and bounded; a
+  surrogate pair split across LOB reads is kept intact.
+- Oracle: errors after a request was sent, and cancelled PL/SQL calls, report
+  an unknown outcome; ORA-12572/12573 notifications close the connection; DRCP
+  release closes cached cursors; out-bind flush requests are answered;
+  triggers using `:new`/`:old` can be created; a 12c verifier with an 11g
+  session key is refused; a TLS mode on a plain `tcp` address is a config
+  error.
 
 - PostgreSQL pipelines with the statement cache disabled ran every item with
   the last item's SQL. Each item now gets its own statement.
@@ -39,6 +57,13 @@ This file records notable changes. It follows
 
 ### Added
 
+- Oracle: binding JSON (`serde_json::Value`, OSON encoder) and VECTOR values
+  (`Vec<f32>`, `Vec<f64>`, `Vec<i8>`, `Vector`), sparse vectors
+  (`SparseVector`), BFILE reading, proxy authentication (`user[target]`),
+  `execute_many` with `RETURNING INTO`, scrollable cursors
+  (`query_scrollable`), XMLTYPE as `String`, and read-only decoding of object
+  types, VARRAYs and nested tables (`ObjectImage`, `decode_object`).
+
 - `Error::is_outcome_unknown()`.
 - `SessionReset` and `PoolBuilder::reset_on_checkin`.
 - Oracle: REF CURSOR OUT binds and columns (`RefCursor`,
@@ -61,6 +86,14 @@ This file records notable changes. It follows
   values keep their offsets. Offsets that are not whole minutes are refused.
 - Oracle: timeout errors report whether the outcome is unknown instead of
   claiming the statement was cancelled.
+- Pool: every connection is reset when returned (`reset_on_checkin`, on by
+  default); this adds one round trip per checkin.
+- `Decimal` displays the scale it was created with (`10.50` stays `10.50`);
+  equality and ordering are unchanged.
+- Oracle API: `RefCursor` is no longer `Clone`; `close_cursor` returns
+  `Result`; `OutValues::implicit_results()` is replaced by
+  `take_implicit_results()`; `Vector` has a `Sparse` variant; `BatchOutcome`
+  has a `returned` field and no longer implements `PartialEq`.
 
 ## [0.1.0] - 2026-12-20
 
@@ -82,5 +115,6 @@ This file records notable changes. It follows
 - Minimum Rust version is 1.88, required by the fixes for RUSTSEC-2026-0009
   (`time`) and RUSTSEC-2026-0385 (`ctutils`).
 
-[Unreleased]: https://github.com/shebogholo/relate-rs/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/shebogholo/relate-rs/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/shebogholo/relate-rs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/shebogholo/relate-rs/releases/tag/v0.1.0

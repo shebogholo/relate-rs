@@ -34,7 +34,7 @@ impl Row {
             .columns
             .get(position)
             .ok_or_else(|| Error::decode(format!("column index {position} is out of range")))?;
-        crate::types::check_supported(column)?;
+        crate::types::check_supported::<T>(column)?;
         crate::types::check_locator::<T>(column)?;
         let raw = self.values.get(position).and_then(Option::as_deref);
         T::from_sql(column, raw)

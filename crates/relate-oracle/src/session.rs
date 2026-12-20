@@ -270,6 +270,13 @@ impl Connection {
             needs_rollback: false,
             in_flight_cursor: None,
             is_lob_locator_mode: false,
+            connection_id: crate::cursor_registry::next_connection_id(),
+            is_cancel_conclusive: false,
+            must_close: false,
+            object_types: crate::types::TypeCatalog::new(),
+            session_generation: 0,
+            next_cursor_token: 0,
+            live_cursors: std::collections::HashMap::new(),
             unconfirmed_closes: Vec::new(),
             abandon_outcome: crate::connection::AbandonOutcome::Unknown,
             in_flight: None,
@@ -354,6 +361,7 @@ impl Connection {
                 .as_deref()
                 .filter(|_| config.is_drcp()),
             purity: config.effective_purity(false).wire_value(),
+            proxy_user: config.proxy_user.as_deref(),
         };
         let body = auth_phase_two(&self.caps, &mut self.sequence, &identity, &phase);
         let (outcome, handler) = self

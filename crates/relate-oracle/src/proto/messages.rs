@@ -283,6 +283,7 @@ pub struct AuthPhaseTwo<'a> {
     pub edition: Option<&'a str>,
     pub connection_class: Option<&'a str>,
     pub purity: u32,
+    pub proxy_user: Option<&'a str>,
 }
 
 pub fn auth_phase_two(
@@ -296,7 +297,8 @@ pub fn auth_phase_two(
         + u32::from(phase.speedy_key_hex.is_some())
         + u32::from(phase.edition.is_some())
         + u32::from(phase.connection_class.is_some())
-        + u32::from(phase.purity != 0);
+        + u32::from(phase.purity != 0)
+        + u32::from(phase.proxy_user.is_some());
     function_header(&mut writer, caps, sequence, FUNC_AUTH_PHASE_TWO);
     auth_header(
         &mut writer,
@@ -304,6 +306,9 @@ pub fn auth_phase_two(
         identity.auth_mode | AUTH_MODE_WITH_PASSWORD,
         pairs,
     );
+    if let Some(proxy) = phase.proxy_user {
+        key_value(&mut writer, "PROXY_CLIENT_NAME", proxy, 0);
+    }
     key_value(
         &mut writer,
         "AUTH_SESSKEY",

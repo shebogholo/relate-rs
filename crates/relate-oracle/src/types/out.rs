@@ -135,7 +135,7 @@ impl ToSql for InOut<'_> {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct OutValues {
     columns: Vec<Column>,
     values: Vec<Option<Option<Bytes>>>,
@@ -159,6 +159,7 @@ impl OutValues {
                 max_size: bind.buffer_size,
                 is_nullable: true,
                 is_locator: is_locator_type(bind.ora_type),
+                type_name: None,
             })
             .collect();
         let values = (0..binds.len())
@@ -198,13 +199,17 @@ impl OutValues {
                     "bind position {index} is not an OUT or IN OUT parameter"
                 ))
             })?;
-        super::check_supported(column)?;
+        super::check_supported::<T>(column)?;
         super::check_locator::<T>(column)?;
         T::from_sql(column, value.as_deref())
     }
 
-    pub fn implicit_results(&self) -> &[RefCursor] {
-        &self.implicit_results
+    pub fn implicit_result_count(&self) -> usize {
+        self.implicit_results.len()
+    }
+
+    pub fn take_implicit_results(&mut self) -> Vec<RefCursor> {
+        std::mem::take(&mut self.implicit_results)
     }
 
     pub(crate) fn with_implicit_results(mut self, results: Vec<RefCursor>) -> Self {

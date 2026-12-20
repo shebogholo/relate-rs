@@ -49,3 +49,10 @@ path = "fuzz_targets/oracle_values.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "oracle_objects"
+path = "fuzz_targets/oracle_objects.rs"
+test = false
+doc = false
+bench = false

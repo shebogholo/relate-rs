@@ -57,7 +57,21 @@ pub fn generate_verifier(
     let server_part = Zeroizing::new(decrypt_cbc(&password_hash, &server_key)?);
     let client_part = Zeroizing::new(random_bytes(server_part.len())?);
     let encoded_client = encrypt_cbc(&password_hash, &client_part)?;
-    let (session_key_hex, combo_key) = if server_part.len() == SESSION_KEY_11G_LEN {
+    let expected_len = if is_11g_verifier(verifier_type) {
+        SESSION_KEY_11G_LEN
+    } else {
+        KEY_LEN_12C
+    };
+    if server_part.len() != expected_len {
+        return Err(Error::new(
+            ErrorKind::Authentication,
+            format!(
+                "server session key has {} bytes, but verifier type {verifier_type:#x} needs {expected_len}",
+                server_part.len()
+            ),
+        ));
+    }
+    let (session_key_hex, combo_key) = if is_11g_verifier(verifier_type) {
         (
             hex_upper_prefix(&encoded_client, SESSION_KEY_11G_LEN * 2),
             combo_key_11g(&server_part, &client_part, key_len)?,
@@ -446,6 +460,33 @@ mod tests {
         let data = session_data_with("1000000", "1");
         assert!(bounded_iterations(&data, KEY_VGEN_COUNT, VERIFIER_ITERATIONS).is_ok());
         assert!(bounded_iterations(&data, KEY_SDER_COUNT, SESSION_KEY_ITERATIONS).is_ok());
+    }
+
+    #[test]
+    fn should_refuseHandshake_when_12cSessionKeyHas11gLength() {
+        let password = b"tiger";
+        let verifier_data = [3u8; 16];
+        let mut salt = verifier_data.to_vec();
+        salt.extend_from_slice(SPEEDY_KEY_SALT_SUFFIX);
+        let password_key = derive_key(password, &salt, 64, 4096);
+        let mut hasher = Sha512::new();
+        hasher.update(&password_key);
+        hasher.update(verifier_data);
+        let password_hash = hasher.finalize()[..32].to_vec();
+        let encrypted_server = encrypt_cbc(&password_hash, &[9u8; 48]).unwrap();
+        let mut data = HashMap::new();
+        data.insert(KEY_VERIFIER_DATA.to_owned(), hex_upper(&verifier_data));
+        data.insert(
+            KEY_SESSION_KEY.to_owned(),
+            hex_upper(&encrypted_server[..48]),
+        );
+        data.insert(KEY_VGEN_COUNT.to_owned(), "4096".to_owned());
+        data.insert(KEY_CSK_SALT.to_owned(), hex_upper(&[5u8; 16]));
+        data.insert(KEY_SDER_COUNT.to_owned(), "3".to_owned());
+
+        let error = generate_verifier(password, &data, VERIFIER_TYPE_12C).unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::Authentication);
     }
 
     #[test]

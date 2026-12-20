@@ -19,7 +19,11 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
-const ORACLE_TARGET: &str = "127.0.0.1:51521";
+fn oracle_target() -> String {
+    let config = common::config();
+    let address = config.get_addresses().first().cloned().unwrap();
+    format!("{}:{}", address.host, address.port)
+}
 const SLOW_QUERY: &str = "select count(*) from (select level from dual connect by level <= 3000), \
      (select level from dual connect by level <= 3000), (select level from dual connect by level <= 300)";
 
@@ -65,7 +69,7 @@ async fn start_tls_terminator() -> u16 {
                 let Ok(mut tls) = acceptor.accept(client).await else {
                     return;
                 };
-                let Ok(mut server) = TcpStream::connect(ORACLE_TARGET).await else {
+                let Ok(mut server) = TcpStream::connect(oracle_target()).await else {
                     return;
                 };
                 let _ = tokio::io::copy_bidirectional(&mut tls, &mut server).await;

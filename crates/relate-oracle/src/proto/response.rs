@@ -64,6 +64,7 @@ pub struct Outcome {
     pub warning: Option<Warning>,
     pub session: SessionChanges,
     pub is_done: bool,
+    pub resume_at: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,13 +82,19 @@ pub fn feed<H: Handler>(
     let mut consumed = 0;
     while !outcome.is_done {
         let rest = data.get(consumed..).unwrap_or_default();
-        if rest.is_empty() {
+        if rest.is_empty() || rest.len() < outcome.resume_at {
             break;
         }
         let mut reader = Reader::with_max_value_size(rest, caps.max_value_size);
         match next_message(handler, outcome, &mut reader, caps) {
-            Ok(()) => consumed += reader.position(),
-            Err(DecodeError::Incomplete) => break,
+            Ok(()) => {
+                consumed += reader.position();
+                outcome.resume_at = 0;
+            }
+            Err(DecodeError::Incomplete) => {
+                outcome.resume_at = reader.needed().max(rest.len() + 1);
+                break;
+            }
             Err(DecodeError::Invalid(error)) => return Err(error),
         }
     }

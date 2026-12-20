@@ -131,6 +131,7 @@ pub struct Config {
     pub(crate) is_11g_verifier_allowed: Option<bool>,
     pub(crate) session_reset: SessionReset,
     pub(crate) connection_class: Option<String>,
+    pub(crate) proxy_user: Option<String>,
     pub(crate) purity: Purity,
 }
 
@@ -231,6 +232,7 @@ impl Default for Config {
             is_11g_verifier_allowed: None,
             session_reset: SessionReset::Standard,
             connection_class: None,
+            proxy_user: None,
             purity: Purity::Default,
         }
     }
@@ -266,8 +268,21 @@ impl Config {
     }
 
     pub fn user(mut self, user: impl Into<String>) -> Self {
-        self.user = user.into();
+        let (user, proxy) = split_proxy_user(&user.into());
+        self.user = user;
+        if proxy.is_some() {
+            self.proxy_user = proxy;
+        }
         self
+    }
+
+    pub fn proxy_user(mut self, target: impl Into<String>) -> Self {
+        self.proxy_user = Some(target.into());
+        self
+    }
+
+    pub fn get_proxy_user(&self) -> Option<&str> {
+        self.proxy_user.as_deref()
     }
 
     pub fn password(mut self, password: impl Into<Secret>) -> Self {
@@ -491,6 +506,20 @@ impl Config {
     }
 
     pub(crate) fn check_transport(&self, address: &Address) -> Result<(), Error> {
+        #[cfg(feature = "tls")]
+        if address.protocol == Protocol::Tcp
+            && matches!(
+                self.tls.mode,
+                Some(
+                    TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull | TlsMode::Insecure
+                )
+            )
+        {
+            return Err(Error::config(format!(
+                "{address} uses plain tcp but TLS mode {:?} was requested; Oracle cannot upgrade a plain connection, so use a tcps address",
+                self.tls.mode.unwrap_or(TlsMode::VerifyFull)
+            )));
+        }
         if address.protocol == Protocol::Tcp
             && !is_local_host(&address.host)
             && !self.is_plaintext_permitted()
@@ -710,6 +739,19 @@ fn percent_decode(text: &str) -> Result<String, Error> {
         .map_err(|_| Error::config("connection string is not valid UTF-8 after decoding"))
 }
 
+fn split_proxy_user(text: &str) -> (String, Option<String>) {
+    match (text.find('['), text.strip_suffix(']')) {
+        (Some(start), Some(trimmed)) if start > 0 => (
+            text.get(..start).unwrap_or_default().to_owned(),
+            trimmed
+                .get(start + 1..)
+                .map(str::to_owned)
+                .filter(|proxy| !proxy.is_empty()),
+        ),
+        _ => (text.to_owned(), None),
+    }
+}
+
 impl FromStr for Config {
     type Err = Error;
 
@@ -722,7 +764,9 @@ impl FromStr for Config {
         }
         let (body, credentials) = split_credentials(text)?;
         if let Some((user, password)) = credentials {
+            let (user, proxy) = split_proxy_user(&user);
             config.user = user;
+            config.proxy_user = proxy;
             if let Some(password) = password {
                 config.password = Secret::new(password);
             }
@@ -1058,6 +1102,37 @@ mod tests {
         assert!(allowed.is_ok());
         assert!(local.is_ok());
         assert!(modern.is_ok());
+    }
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn should_refuseTcpAddress_when_tlsExplicitlyRequired() {
+        let config: Config = "oracle://u:p@localhost:1521/svc?tls=verify-full"
+            .parse()
+            .unwrap();
+        let tcps: Config = "u/p@tcps://localhost:2484/svc?tls=verify-full"
+            .parse()
+            .unwrap();
+
+        assert_eq!(
+            config.validate().unwrap_err().kind(),
+            relate_common::ErrorKind::Config
+        );
+        assert!(tcps.validate().is_ok());
+    }
+
+    #[test]
+    fn should_splitProxyTarget_when_userHasBrackets() {
+        let parsed: Config = "oracle://app%5Bhr%5D:pw@localhost:1521/svc"
+            .parse()
+            .unwrap();
+        let easy: Config = "app[hr]/pw@localhost:1521/svc".parse().unwrap();
+        let built = Config::new().user("app[hr]");
+
+        for config in [parsed, easy, built] {
+            assert_eq!(config.get_user(), "app");
+            assert_eq!(config.get_proxy_user(), Some("hr"));
+        }
     }
 
     #[test]

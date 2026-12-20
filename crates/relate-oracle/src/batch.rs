@@ -20,10 +20,11 @@ use crate::types::BindValue;
 const BATCH_OPERATION: &str = "EXECUTE MANY";
 const MAX_BATCH_ROWS: usize = 1_000_000;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct BatchOutcome {
     pub row_counts: Vec<u64>,
     pub errors: Vec<BatchRowError>,
+    pub returned: Vec<Vec<crate::row::Row>>,
 }
 
 impl BatchOutcome {
@@ -124,6 +125,7 @@ impl Connection {
             return Ok(BatchOutcome::default());
         }
         let encoded = self.encode_rows(&parsed, rows)?;
+        self.is_cancel_conclusive = true;
         let metadata = unify_metadata(&encoded)?;
         let span = self.span(BATCH_OPERATION, Some(sql));
         let timeout = timeout.or(self.config.statement_timeout);
@@ -177,6 +179,11 @@ impl Connection {
         rows: &[Vec<BindValue>],
         has_batch_errors: bool,
     ) -> Result<BatchOutcome, Error> {
+        let return_bind_start = parsed.return_bind_start.filter(|_| parsed.is_returning);
+        let names: Vec<String> = return_bind_start
+            .and_then(|start| parsed.bind_names.get(start..))
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
         let mut entry = self
             .cache
             .take(sql)
@@ -190,15 +197,19 @@ impl Connection {
             prefetch_rows: 0,
             defines: None,
             cursors_to_close: &cursors,
+            scroll: None,
             batch: BatchOptions {
                 rows: Some(rows),
-                return_bind_start: None,
+                return_bind_start,
                 has_batch_errors,
                 has_row_counts: true,
             },
         };
         let body = execute_request(&self.caps, &mut self.sequence, &request);
-        let mut handler = ExecuteHandler::for_statement(metadata.to_vec());
+        let mut handler = match return_bind_start {
+            Some(start) => ExecuteHandler::for_returning(metadata.to_vec(), start),
+            None => ExecuteHandler::for_statement(metadata.to_vec()),
+        };
         handler.has_row_counts = true;
         self.in_flight_cursor = Some(entry.cursor_id);
         let (outcome, handler) = match self
@@ -213,7 +224,16 @@ impl Connection {
         if info.cursor_id != 0 {
             entry.cursor_id = u32::from(info.cursor_id);
         }
-        let result = batch_result(&info, handler.row_counts);
+        let returned = match return_bind_start {
+            Some(start) => returned_per_row(metadata, start, &names, handler.returned, rows.len()),
+            None => Ok(Vec::new()),
+        };
+        let result = returned.and_then(|returned| {
+            batch_result(&info, handler.row_counts).map(|mut outcome| {
+                outcome.returned = returned;
+                outcome
+            })
+        });
         if result.is_err() && info.cursor_id != 0 && !crate::error::is_integrity_error(info.number)
         {
             self.cursors_to_close.extend(entry.forget_cursor());
@@ -239,11 +259,6 @@ fn check_batchable(parsed: &statement::ParsedStatement, row_count: usize) -> Res
     };
     if parsed.kind != StatementKind::Dml {
         return refuse("execute_many runs INSERT, UPDATE, DELETE and MERGE statements only");
-    }
-    if parsed.is_returning {
-        return refuse(
-            "execute_many cannot be combined with RETURNING INTO; run the rows one by one",
-        );
     }
     if row_count > MAX_BATCH_ROWS {
         return Err(Error::encode(format!(
@@ -291,14 +306,40 @@ fn batch_result(info: &ErrorInfo, row_counts: Vec<u64>) -> Result<BatchOutcome, 
         0 => Ok(BatchOutcome {
             row_counts,
             errors: Vec::new(),
+            returned: Vec::new(),
         }),
         ERR_ARRAY_DML_ERRORS => {
             let mut errors: Vec<BatchRowError> = info.batch_errors.iter().map(row_error).collect();
             errors.sort_by_key(|error| error.offset);
-            Ok(BatchOutcome { row_counts, errors })
+            Ok(BatchOutcome {
+                row_counts,
+                errors,
+                returned: Vec::new(),
+            })
         }
         _ => Err(database_error(info)),
     }
+}
+
+fn returned_per_row(
+    metadata: &[BindValue],
+    start: usize,
+    names: &[String],
+    executions: Vec<Vec<Vec<Option<bytes::Bytes>>>>,
+    row_count: usize,
+) -> Result<Vec<Vec<crate::row::Row>>, Error> {
+    if executions.len() > row_count {
+        return Err(Error::protocol(
+            "server returned RETURNING values for more rows than were sent",
+        )
+        .with_outcome_unknown(true));
+    }
+    let mut rows: Vec<Vec<crate::row::Row>> = executions
+        .into_iter()
+        .map(|execution| crate::execute::returning_rows(metadata, start, names, execution))
+        .collect::<Result<_, _>>()?;
+    rows.resize_with(row_count, Vec::new);
+    Ok(rows)
 }
 
 fn row_error(error: &BatchError) -> BatchRowError {

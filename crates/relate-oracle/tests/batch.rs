@@ -292,3 +292,66 @@ async fn should_refuseBatch_when_statementIsQuery() {
     assert_eq!(error.kind(), relate_common::ErrorKind::Unsupported);
     conn.query_one("select 1 from dual", &[]).await.unwrap();
 }
+
+#[tokio::test]
+async fn should_returnValuesPerRow_when_batchUsesReturningInto() {
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
+    let name = table(&mut conn, "MANYRET").await;
+    let out = Out::number();
+    let label = Out::varchar(50);
+    let rows: [&[relate_oracle::Param<'_>]; 3] = [
+        &[&1, &"a", &out, &label],
+        &[&2, &"b", &out, &label],
+        &[&3, &"c", &out, &label],
+    ];
+
+    let outcome = conn
+        .execute_many(&format!("insert into {name} (id, label) values (:1, :2) returning id * 10, upper(label) into :3, :4"), &rows)
+        .await
+        .unwrap();
+    drop_table(&mut conn, &name).await;
+
+    assert_eq!(outcome.returned.len(), 3);
+    let ids: Vec<i64> = outcome
+        .returned
+        .iter()
+        .map(|rows| rows[0].get(0).unwrap())
+        .collect();
+    let labels: Vec<String> = outcome
+        .returned
+        .iter()
+        .map(|rows| rows[0].get(1).unwrap())
+        .collect();
+    assert_eq!(ids, vec![10, 20, 30]);
+    assert_eq!(labels, vec!["A", "B", "C"]);
+}
+
+#[tokio::test]
+async fn should_returnValuesForSucceededRows_when_batchErrorsEnabled() {
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
+    let name = table(&mut conn, "MANYRETERR").await;
+    let out = Out::number();
+    let rows: [&[relate_oracle::Param<'_>]; 3] =
+        [&[&1, &"a", &out], &[&1, &"dup", &out], &[&2, &"b", &out]];
+
+    let outcome = conn
+        .execute_many(
+            &format!("insert into {name} (id, label) values (:1, :2) returning id into :3"),
+            &rows,
+        )
+        .batch_errors(true)
+        .await
+        .unwrap();
+    drop_table(&mut conn, &name).await;
+
+    assert_eq!(outcome.errors.len(), 1);
+    assert_eq!(outcome.errors[0].offset, 1);
+    assert_eq!(outcome.returned.len(), 3);
+    assert_eq!(outcome.returned[0][0].get::<i64>(0).unwrap(), 1);
+    assert!(outcome.returned[1].is_empty());
+    assert_eq!(outcome.returned[2][0].get::<i64>(0).unwrap(), 2);
+}

@@ -66,7 +66,7 @@ async fn should_returnImplicitResults_when_blockCallsReturnResult() {
         return;
     };
 
-    let values = conn
+    let mut values = conn
         .call(
             "declare c1 sys_refcursor; c2 sys_refcursor; begin \
              open c1 for select 1 as a from dual union all select 2 from dual; dbms_sql.return_result(c1); \
@@ -75,11 +75,11 @@ async fn should_returnImplicitResults_when_blockCallsReturnResult() {
         )
         .await
         .unwrap();
-    let results = values.implicit_results().to_vec();
-    let first = conn.fetch_cursor(results[0].clone()).await.unwrap();
-    let second = conn.fetch_cursor(results[1].clone()).await.unwrap();
+    let mut results = values.take_implicit_results().into_iter();
+    let first = conn.fetch_cursor(results.next().unwrap()).await.unwrap();
+    let second = conn.fetch_cursor(results.next().unwrap()).await.unwrap();
 
-    assert_eq!(results.len(), 2);
+    assert!(results.next().is_none());
     assert_eq!(first.len(), 2);
     assert_eq!(second[0].get::<String>("B").unwrap(), "x");
 }
@@ -121,7 +121,7 @@ async fn should_keepConnection_when_objectColumnSelected() {
 }
 
 #[tokio::test]
-async fn should_keepConnection_when_xmlTypeColumnSelected() {
+async fn should_decodeXmlAsText_when_xmlTypeColumnSelected() {
     let Some(mut conn) = common::connect().await else {
         return;
     };
@@ -130,11 +130,11 @@ async fn should_keepConnection_when_xmlTypeColumnSelected() {
         .query("select 3 as id, xmltype('<a>1</a>') as doc from dual", &[])
         .await
         .unwrap();
-    let error = rows[0].get::<String>("DOC").unwrap_err();
+    let doc = rows[0].get::<String>("DOC").unwrap();
     let follow = conn.query_one("select 9 from dual", &[]).await.unwrap();
 
     assert_eq!(rows[0].get::<i64>("ID").unwrap(), 3);
-    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert_eq!(doc.trim(), "<a>1</a>");
     assert_eq!(follow.get::<i64>(0).unwrap(), 9);
 }
 
@@ -186,5 +186,60 @@ async fn should_fetchLobColumns_when_refCursorNeedsDefine() {
 
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[2].get::<String>("BODY").unwrap().len(), 5000);
+    conn.query_one("select 1 from dual", &[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn should_refuseStaleCursor_when_serverReusedItsId() {
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
+    let cursor_out = Out::cursor();
+    let block = "begin open :1 for select :2 as v from dual; end;";
+
+    let values = conn.call(block, &[&cursor_out, &1]).await.unwrap();
+    let original: RefCursor = values.get(0).unwrap();
+    let stale: RefCursor = values.get(0).unwrap();
+    let first = conn.fetch_cursor(original).await.unwrap();
+    let newer = conn.call(block, &[&cursor_out, &2]).await.unwrap();
+    let refused = conn.fetch_cursor(stale).await.unwrap_err();
+    let second = conn.fetch_cursor(newer.get(0).unwrap()).await.unwrap();
+
+    assert_eq!(first[0].get::<i64>(0).unwrap(), 1);
+    assert!(refused.is_connection_usable());
+    assert!(!refused.may_have_reached_server());
+    assert_eq!(second[0].get::<i64>(0).unwrap(), 2);
+}
+
+#[tokio::test]
+async fn should_refuseCursor_when_usedOnAnotherConnection() {
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
+    let Some(mut other) = common::connect().await else {
+        return;
+    };
+
+    let values = conn
+        .call(
+            "begin open :1 for select 1 from dual; end;",
+            &[&Out::cursor()],
+        )
+        .await
+        .unwrap();
+    let error = other
+        .fetch_cursor(values.get(0).unwrap())
+        .await
+        .unwrap_err();
+    let closed_twice = {
+        conn.close_cursor(values.get(0).unwrap()).unwrap();
+        conn.close_cursor(values.get(0).unwrap())
+    };
+
+    assert!(
+        error.to_string().contains("different connection"),
+        "{error}"
+    );
+    assert!(closed_twice.is_err());
     conn.query_one("select 1 from dual", &[]).await.unwrap();
 }

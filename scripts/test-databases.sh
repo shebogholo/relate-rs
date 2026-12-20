@@ -52,6 +52,10 @@ up() {
 }
 
 prepare_oracle() {
+  docker exec -u root relate-ora sh -c 'mkdir -p /tmp/relate_bfile \
+    && printf "hello bfile" > /tmp/relate_bfile/hello.txt \
+    && head -c 300000 /dev/urandom > /tmp/relate_bfile/data.bin \
+    && chmod -R a+rX /tmp/relate_bfile'
   docker exec -i relate-ora sqlplus -s / as sysdba <<SQL
 whenever sqlerror continue
 exec dbms_connection_pool.start_pool();
@@ -60,6 +64,11 @@ grant select on v_\$open_cursor to relate;
 grant select on v_\$session to relate;
 grant select on v_\$mystat to relate;
 grant select on v_\$statname to relate;
+create user relate_target identified by "Target#123";
+grant create session to relate_target;
+alter user relate_target grant connect through relate;
+create or replace directory relate_dir as '/tmp/relate_bfile';
+grant read on directory relate_dir to relate;
 exit
 SQL
 }
