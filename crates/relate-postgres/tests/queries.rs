@@ -596,3 +596,20 @@ async fn should_returnUsableError_when_copyGivenNonCopyStatement() {
     assert_eq!(conn.state(), ConnectionState::Ready);
     conn.query_one("SELECT 1", &[]).await.unwrap();
 }
+
+#[tokio::test]
+async fn should_negotiateNewestProtocol_when_serverSupportsIt() {
+    let Some(mut conn) = common::connect().await else {
+        return;
+    };
+
+    let version: i32 = conn
+        .query_one("SELECT current_setting('server_version_num')::int4", &[])
+        .await
+        .unwrap()
+        .get(0)
+        .unwrap();
+
+    let expected = if version >= 180_000 { (3, 2) } else { (3, 0) };
+    assert_eq!(conn.protocol_version(), expected);
+}

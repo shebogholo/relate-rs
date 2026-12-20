@@ -25,6 +25,7 @@ const ALPN_POSTGRESQL: &[u8] = b"postgresql";
 const SUPPORTED_MINOR_VERSIONS: [i32; 2] = [0, 2];
 const REQUIRED_ENCODING: &str = "UTF8";
 const PROTOCOL_MINOR_MASK: i32 = 0xFFFF;
+const REQUESTED_MINOR_VERSION: i32 = frontend::PROTOCOL_3_2 & PROTOCOL_MINOR_MASK;
 
 impl Connection {
     pub async fn connect(config: Config) -> Result<Self, Error> {
@@ -87,7 +88,7 @@ async fn connect_one(config: Arc<Config>, host: Host, port: u16) -> Result<Conne
         next_statement_id: 0,
         notifications: VecDeque::new(),
         notice_handler: None,
-        protocol_minor: 0,
+        protocol_minor: REQUESTED_MINOR_VERSION,
     };
     connection.startup().await?;
     Ok(connection)

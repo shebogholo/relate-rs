@@ -1,0 +1,15 @@
+[package]
+name = "relate-bench"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+relate-postgres = { path = "../crates/relate-postgres", default-features = false }
+tokio-postgres = "0.7"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
+
+[profile.release]
+debug = 1
